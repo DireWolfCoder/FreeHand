@@ -2218,6 +2218,32 @@ function drawFilePreview() {
         + `#toolbar=${tab.pdfControls ? 1 : 0}&navpanes=0&pagemode=none&view=FitH`;
       panel.classList.add("pdf-document");
       panel.append(frame);
+    } else if (tab.data.kind === "docx") {
+      const doc = el("div", "preview-word");
+      const paragraph = (block) => {
+        const heading = /^heading([1-6])$/i.exec(block.style || "");
+        const p = el(heading ? `h${heading[1]}` : "p");
+        for (const run of block.runs) {
+          let node = document.createTextNode(run.text);
+          if (run.bold) { const bold = el("strong"); bold.append(node); node = bold; }
+          if (run.italic) { const italic = el("em"); italic.append(node); node = italic; }
+          p.append(node);
+        }
+        return p;
+      };
+      for (const block of tab.data.blocks) {
+        if (block.type === "paragraph") doc.append(paragraph(block));
+        else if (block.type === "table") {
+          const table = el("table");
+          for (const row of block.rows) {
+            const tr = el("tr");
+            for (const cell of row) { const td = el("td"); cell.forEach((p) => td.append(paragraph(p))); tr.append(td); }
+            table.append(tr);
+          }
+          doc.append(table);
+        }
+      }
+      panel.append(el("p", "lede", "Simplified preview · Images and page layout are not shown · Read only"), doc);
     } else if (tab.data.kind === "csv") {
       const table = el("table", "data-table");
       for (const [i, row] of tab.data.rows.entries()) {
