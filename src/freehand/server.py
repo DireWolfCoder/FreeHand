@@ -222,7 +222,19 @@ def linked_file_action(path: Path, action: str, *, browser_url: str = "", editor
     elif sys.platform == "win32":
         args = ["explorer.exe", "/select,", str(path)]
     else:
-        args = ["xdg-open", str(path.parent) if action == "reveal" else target]
+        # In WSL there is usually no xdg-open: open the folder in the Windows file manager via explorer.exe,
+        # addressed with the Windows form of the path. Fall back to xdg-open where interop is unavailable.
+        if os.environ.get("WSL_DISTRO_NAME"):
+            target_path = path.parent if action == "reveal" else path
+            win = subprocess.run(["wslpath", "-w", str(target_path)], capture_output=True, text=True, timeout=5)
+            if win.returncode == 0 and win.stdout.strip():
+                args = ["explorer.exe", win.stdout.strip()]
+                if action == "reveal":
+                    args.insert(1, "/select,")
+            else:
+                args = ["xdg-open", str(target_path if action != "open" else path)]
+        else:
+            args = ["xdg-open", str(path.parent) if action == "reveal" else target]
     try:
         if sys.platform == "win32" and action in ("open", "browser"):
             os.startfile(target)

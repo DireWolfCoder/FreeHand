@@ -623,7 +623,17 @@ class Workbench:
                 raise WorkbenchError("Unknown terminal operation.")
             return {"ok": True}
         if action == "open-folder":
-            run(cwd, ["/usr/bin/open", str(cwd)] if sys.platform == "darwin" else ["xdg-open", str(cwd)])
+            if sys.platform == "darwin":
+                run(cwd, ["/usr/bin/open", str(cwd)])
+            elif os.environ.get("WSL_DISTRO_NAME"):
+                # WSL has no xdg-open: show the folder in the Windows file manager instead.
+                win = subprocess.run(["wslpath", "-w", str(cwd)], capture_output=True, text=True, timeout=5)
+                if win.returncode == 0 and win.stdout.strip():
+                    run(cwd, ["explorer.exe", win.stdout.strip()])
+                else:
+                    run(cwd, ["xdg-open", str(cwd)])
+            else:
+                run(cwd, ["xdg-open", str(cwd)])
             return {"ok": True}
         if action == "editor":
             editor = data.get("editor") or "code"
