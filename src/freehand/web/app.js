@@ -12,7 +12,7 @@ const el = (tag, cls, text) => {
 const ICONS = {
   menu: "M4 7h16M4 12h16M4 17h16", more: "M5 12h.01M12 12h.01M19 12h.01", send: "M12 19V5M5 12l7-7 7 7",
   moreVertical: "M12 5h.01M12 12h.01M12 19h.01", overview: "M5 4h14v16H5zM8 8h8M8 12h8M8 16h5",
-  stop: "M8.5 8.5h7v7h-7z", mic: "M12 15a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3zM19 11a7 7 0 0 1-14 0M12 18v3M8.5 21h7", close: "M6 6l12 12M18 6L6 18", check: "M5 12.5l4.5 4.5L19 7.5",
+  stop: "M8.5 8.5h7v7h-7z", close: "M6 6l12 12M18 6L6 18", check: "M5 12.5l4.5 4.5L19 7.5",
   plus: "M12 5v14M5 12h14", search: "M17.5 11a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0zM20 20l-4.4-4.4",
   chev: "M9 6l6 6-6 6", down: "M7 10l5 5 5-5", up: "M7 14l5-5 5 5", back: "M15 6l-6 6 6 6",
   external: "M14 4h6v6M20 4l-9 9M18 14v6H4V6h6",
@@ -1907,7 +1907,6 @@ function showEvent(ev) {
       settle(foldTurn);
       view.workDescription = "";
       const text = good ? "" : ev.summary || ENDINGS[ev.status] || "The turn failed.";
-      if (good && voiceOn && view.text?.node?.dataset?.raw) speak(view.text.node.dataset.raw);
       if (text) {
         const receipt = add(withLinks(el("div", "receipt " + (ev.status === "interrupted" ? "" : "err")), text));
         if (ev.status === "error" && view.asked) {      // as ChatGPT has it: the same message once more
@@ -5881,7 +5880,6 @@ function connect(which) {
 $("menu").append(icon("menu"));
 $("more").append(icon("moreVertical"));
 $("attach").append(icon("plus"));
-$("mic").append(icon("mic"));
 $("new").prepend(icon("plus"));
 $("add-project").append(icon("plus"));
 $("new-conversation").append(icon("plus"));
@@ -5995,99 +5993,6 @@ $("attach").addEventListener("click", async () => {
   } catch { toast("Could not open the Windows file chooser. Please try again."); }
 });
 $("file").addEventListener("change", (event) => { attach([...event.target.files]); event.target.value = ""; });
-
-// ---- voice pilot: speech-to-text in, speech-to-speech out ------------------------------------------------------------------
-// The mic button appears when the browser offers SpeechRecognition. While listening it becomes a stop button with an
-// animated ring in the FreeHand logo colors; recognized text lands in the input. While voice mode stays on, each
-// finished reply is also read aloud with speechSynthesis.
-const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-let voiceOn = false, recognition = null, listening = false;
-
-function micSupported() { return Boolean(SpeechRecognition) && ("speechSynthesis" in window); }
-
-function setListening(on) {
-  listening = on;
-  const mic = $("mic");
-  mic.classList.toggle("listening", on);
-  mic.innerHTML = "";
-  mic.append(icon(on ? "stop" : "mic"));
-  mic.title = on ? "Stop listening" : "Voice input: hold to talk, replies are read aloud";
-  mic.setAttribute("aria-label", on ? "Stop voice input" : "Start voice input");
-  if (on) {
-    const ring = el("span", "mic-ring");
-    for (const c of ["#FFC42E", "#FF8A2A", "#FF4D8D", "#D43DD0", "#7A4DFF", "#3A78FF", "#22C3F3"]) {
-      const arc = el("i"); arc.style.setProperty("--c", c); ring.append(arc);
-    }
-    mic.prepend(ring);
-  }
-}
-
-let spokenAudio = null;
-async function speak(text) {
-  if (!voiceOn || !text) return;
-  const clean = text.replace(/[`*_#>\[\]()-]/g, " ").replace(/\s+/g, " ").trim();
-  if (!clean) return;
-  // Voice pilot: prefer the active connection's speech endpoint (Foundry/Bifrost), fall back to the browser voice.
-  try {
-    const response = await fetch("/api/speak", { method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: clean.slice(0, 4000) }) });
-    if (!response.ok) throw new Error(String(response.status));
-    const data = await response.json();
-    if (!data.audio) throw new Error("no audio");
-    if (spokenAudio) { spokenAudio.pause(); spokenAudio = null; }
-    spokenAudio = new Audio("data:" + data.mime + ";base64," + data.audio);
-    await spokenAudio.play();
-    return;
-  } catch { /* fall through to the browser voice */ }
-  if (!("speechSynthesis" in window)) return;
-  speechSynthesis.cancel();
-  const utterance = new SpeechSynthesisUtterance(clean);
-  utterance.rate = 1.05;
-  speechSynthesis.speak(utterance);
-}
-
-function startListening() {
-  if (listening || !recognition) return;
-  voiceOn = true;
-  $("mic").hidden = false;
-  try {
-    recognition.lang = navigator.language || "en-US";
-    recognition.interimResults = true;
-    recognition.continuous = false;
-    recognition.onresult = (event) => {
-      let interim = "", final = "";
-      for (let i = 0; i < event.results.length; i++) {
-        if (event.results[i].isFinal) final += event.results[i][0].transcript; else interim += event.results[i][0].transcript;
-      }
-      input.value = (input.value ? input.value.replace(/\s+$/, "") + " " : "") + (final || interim);
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    };
-    recognition.onend = () => {
-      setListening(false);
-      // Voice pilot: hands-free — when listening ends with recognized text, send it straight away.
-      const text = input.value.trim();
-      if (voiceOn && text && !$("send").classList.contains("empty") && !$("send").disabled) {
-        input.value = "";
-        send();
-      }
-    };
-    recognition.onerror = () => setListening(false);
-    recognition.start();
-    setListening(true);
-  } catch { setListening(false); }
-}
-
-function stopListening() {
-  if (recognition && listening) { try { recognition.stop(); } catch {} }
-  setListening(false);
-}
-
-if (micSupported()) {
-  recognition = new SpeechRecognition();
-  $("mic").hidden = false;
-  $("mic").addEventListener("click", () => (listening ? stopListening() : startListening()));
-}
 // Files dropped anywhere on the window attach to the message (the input lights up while they are over it).
 const carriesFiles = (event) => [...(event.dataTransfer?.types || [])].includes("Files");
 let dragDepth = 0;
