@@ -861,7 +861,7 @@
       all.type = "button";
       bar.append(tabs, all);
       const projects = el("div", "act-projects");
-      projects.setAttribute("aria-label", tr("Open tasks by project", "按项目查看未完成任务"));
+      projects.setAttribute("aria-label", tr("Tasks by project", "按项目查看任务"));
       const hint = text(tr("Open tasks stay here until you mark them complete. Newest created first. "
         + "Ctrl+↑ / Ctrl+↓ to browse; Ctrl+→ jumps to the next open task not running.",
       "未完成任务会保留在这里，直到你标为完成。按创建时间倒序。Ctrl+↑ / Ctrl+↓ 浏览；Ctrl+→ 跳到下一个未运行的未完成任务。"), "note");
@@ -1048,14 +1048,15 @@
         all.hidden = !(filter === "failed" || filter === "unread") || none;
       };
       const drawProjects = () => {
-        // Count every open task, not just unread replies or the selected project's tasks.
+        // Group by the tab's own filter, so Completed shows completed tasks per project too.
+        const test = tests[filter] || tests.all;
         const groups = new Map();
-        for (const s of items.filter(tests.open)) {
+        for (const s of items.filter(test)) {
           const key = projectKey(s), group = groups.get(key) || {name: s.project, count: 0};
           group.count++; groups.set(key, group);
         }
         projects.hidden = false;
-        const signature = JSON.stringify([project, [...groups], items.filter(tests.open).length]);
+        const signature = JSON.stringify([filter, project, [...groups], items.filter(test).length]);
         if (signature === projectSignature) return;
         projectSignature = signature;
         const chip = (key, name, count) => {
@@ -1074,11 +1075,11 @@
           });
           return node;
         };
-        projects.replaceChildren(chip(null, tr("All projects", "全部项目"), items.filter(tests.open).length));
+        projects.replaceChildren(chip(null, tr("All projects", "全部项目"), items.filter(test).length));
         for (const [key, group] of [...groups].sort((a, b) => (a[1].name || a[0]).localeCompare(b[1].name || b[0])))
           projects.append(chip(key, group.name === "No project" ? tr("No project", "无项目")
             : group.name || key, group.count));
-        // Keep an empty selected project recoverable when its last task is completed.
+        // Keep an empty selected project recoverable when its last task leaves this tab.
         if (project !== null && !groups.has(project))
           projects.append(chip(project, items.find((s) => projectKey(s) === project)?.project || project, 0));
         projects.hidden = false;
