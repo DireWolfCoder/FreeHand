@@ -36,7 +36,7 @@ def test_copy_fallback_selects_exact_text_and_restores_draft(page, mode, text):
 
 def test_copy_fallback_preserves_conversation_selection_and_scroll(page):
     restrict_clipboard(page, "missing")
-    page.eval("log.replaceChildren(sayNode('Selected conversation text')); input.focus(); "
+    page.eval("log.replaceChildren(sayNode('Selected conversation text')); log.tabIndex = -1; log.focus(); "
               "const range = document.createRange(); range.selectNodeContents(log.querySelector('p')); "
               "getSelection().removeAllRanges(); getSelection().addRange(range); "
               "window.beforeCopyScroll = [scrollX, scrollY, log.scrollTop]; "
