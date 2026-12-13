@@ -226,6 +226,12 @@ function createWindow(url) {
     webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false,
                       sandbox: true },
   });
+  win.webContents.session.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    callback(clipboardPermissionAllowed(webContents, permission, details.requestingUrl, details));
+  });
+  win.webContents.session.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
+    return clipboardPermissionAllowed(webContents, permission, requestingOrigin, details);
+  });
   if (process.platform === "linux" && process.env.FREEHAND_PILOT_DARK_FRAME === "1") {
     win.setMenuBarVisibility(false);
     win.webContents.on("dom-ready", () => {
@@ -413,6 +419,12 @@ if (!app.requestSingleInstanceLock()) {
 }
 
 const recoveryPath = () => path.join(app.getPath("userData"), "draft-recovery.json");
+function clipboardPermissionAllowed(webContents, permission, requestingOrigin, details) {
+  try {
+    return webContents === win?.webContents && details.isMainFrame === true && win.isFocused() &&
+      permission === "clipboard-sanitized-write" && new URL(requestingOrigin).origin === allowedOrigin;
+  } catch { return false; }
+}
 function trusted(event) {
   const source = event?.senderFrame?.url || "";
   try { return event.sender === win?.webContents && new URL(source).origin === allowedOrigin; } catch { return false; }
