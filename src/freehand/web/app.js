@@ -703,6 +703,8 @@ const syncLatest = () => {
 };
 let lastScrollTop = 0;                                // where the page last put it, or the person did
 const toBottom = () => {
+  // Replaying a transcript scrolls once at the end, not after each node changes the layout.
+  if (view.replaying) return;
   view.stuck = true;
   view.unseenContent = false;
   log.scrollTop = log.scrollHeight;
@@ -724,7 +726,9 @@ function add(node, where) {
   const line = parent === log ? view.working || (log.lastElementChild?.matches(".turn.live") ? log.lastElementChild
     : null) : null;
   if (line && line !== node) log.insertBefore(node, line); else parent.appendChild(node);
-  if (stick) toBottom(); else syncLatest();
+  if (!view.replaying) {
+    if (stick) toBottom(); else syncLatest();
+  }
   return node;
 }
 

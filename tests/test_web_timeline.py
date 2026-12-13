@@ -55,6 +55,27 @@ def hover(page, selector):
     page.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y})
 
 
+@pytest.mark.parametrize("busy", [False, True])
+def test_history_replay_batches_scroll_work(page, busy):
+    events = history(70)
+    if busy:
+        # Returning to a working chat ends with an unfinished turn.
+        events = events[:-2]
+    page.eval("""(() => {
+      const read = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollHeight').get;
+      window.historyScrollReads = 0;
+      Object.defineProperty(log, 'scrollHeight', {configurable: true, get() {
+        window.historyScrollReads++;
+        return read.call(this);
+      }});
+    })()""")
+    reads = page.eval(f"drawHistory({json.dumps(events)}, {json.dumps(busy)}); window.historyScrollReads")
+    assert reads < 10                            # not proportional to transcript length
+    assert page.eval("document.querySelectorAll('#log > .you').length") == 70
+    assert page.eval("fromBottom() < 2")
+    assert page.eval("Boolean(log.querySelector('.turn.live'))") is busy
+
+
 def test_turn_previews_jump_follow_scroll_and_clear(page):
     draw(page, history(4))
     page.wait_for("document.querySelectorAll('.timeline-mark').length === 4")

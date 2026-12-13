@@ -1025,7 +1025,7 @@
           now.title = s.summary || "";
           now.textContent = taskCompleted(s.id) ? tr("Completed by you", "你已确认完成")
             : failed(s) && s.summary ? `${statusText(s)}: ${s.summary}`
-              : s.status === "replied" ? tr("Reply ready · still open", "回复已就绪 · 任务未完成") : statusText(s);
+              : s.status === "replied" ? tr("Reply ready", "回复已就绪") : statusText(s);
           side.replaceChildren(el("span", "act-ago", ago(s.updated)));
         }
       };

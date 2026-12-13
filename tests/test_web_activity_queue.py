@@ -39,6 +39,7 @@ def test_completion_is_explicit_persists_and_is_reversible(client, chrome_page):
     ids = queue(client, page)
     assert cards(page) == ids[::-1]
     assert page.eval("document.querySelector('.act-tabs .on').dataset.filter") == "open"
+    assert page.eval("[...document.querySelectorAll('.act-now')].map(n => n.textContent)") == ["Reply ready"] * 3
     page.eval("document.querySelector('.act-card').click()")
     page.wait_for(f"view.session === {ids[2]!r} && "
                   f"document.querySelector('.act-card.selected')?.dataset.id === {ids[2]!r}")
