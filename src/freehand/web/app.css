@@ -1815,3 +1815,8 @@ dialog.settings .connections-panel .connection-model-row .wb-field input { width
     width: 0; flex: 1; min-width: 0;
   }
 }
+
+/* Keep selection-copy fallback focusable without moving the page or opening a mobile keyboard. */
+.clipboard-copy {
+  position: fixed; top: 0; left: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none;
+}

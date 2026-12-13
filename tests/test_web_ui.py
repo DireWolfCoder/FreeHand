@@ -94,7 +94,8 @@ def test_code_toolbar_preserves_wrap_focus_scroll_selection_and_original_copy(pa
     assert page.eval("imageBinds") == 1
     page.eval("bindReplyImages = realImageBinder")
     page.eval("Object.defineProperty(navigator, 'clipboard', "
-              "{value:{writeText:async () => {throw Error('denied')}}}); log.querySelector('[data-copy]').click()")
+              "{value:{writeText:async () => {throw Error('denied')}}}); "
+              "document.execCommand = () => false; log.querySelector('[data-copy]').click()")
     page.wait_for("$('toasts').textContent.includes('Could not reach the clipboard')")
 
 

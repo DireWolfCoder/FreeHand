@@ -346,9 +346,42 @@ window.addEventListener("unhandledrejection", (event) => {
   notice(`Unexpected error: ${msg}`, { copyDiag: true });
 });
 
+function copyWithSelection(text) {
+  const active = document.activeElement, selection = getSelection();
+  const ranges = Array.from({ length: selection.rangeCount }, (_, i) => selection.getRangeAt(i).cloneRange());
+  const caret = active && typeof active.selectionStart === "number"
+    ? [active.selectionStart, active.selectionEnd, active.selectionDirection] : null;
+  const field = document.createElement("textarea");
+  field.className = "clipboard-copy";
+  field.value = text;
+  field.readOnly = true;
+  field.tabIndex = -1;
+  // A modal makes the rest of the document inert, including a temporary field appended to the body.
+  (active?.closest("dialog[open]") || document.body).appendChild(field);
+  try {
+    field.focus({ preventScroll: true });
+    field.select();
+    return document.execCommand("copy");
+  } finally {
+    field.remove();
+    if (active?.isConnected) active.focus({ preventScroll: true });
+    if (caret && ranges.every(range => range.collapsed)) {
+      active.setSelectionRange(...caret);
+    } else {
+      selection.removeAllRanges();
+      for (const range of ranges) selection.addRange(range);
+    }
+  }
+}
+
 async function copy(text, said = "copied", button = null) {
   try {
-    await navigator.clipboard.writeText(text);
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // Older browsers and restricted clipboard APIs may still allow an explicit selection copy.
+      if (!copyWithSelection(text)) throw new Error("Clipboard unavailable");
+    }
     if (button) {
       if (!button._copyOriginal) button._copyOriginal = [button.innerHTML, button.title,
                                                         button.getAttribute("aria-label")];
