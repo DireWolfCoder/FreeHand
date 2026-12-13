@@ -31,6 +31,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -1140,6 +1141,30 @@ class Handler(BaseHTTPRequestHandler):
             return {"ok": True}
         if parts == ["api", "sessions"]:
             return {"id": hub.create(hub.location(data), data.get("worktree")).dir.name}
+        if parts == ["api", "speak"]:               # voice pilot: text-to-speech through the active connection's base
+            text = str(data.get("text") or "")
+            if not text or len(text) > 4000:
+                raise ApiError(400, "Give the text to speak, up to 4000 characters.")
+            cfg = session.read_settings()
+            base = str(cfg.get("api_base") or providers.get(cfg.get("provider")).api_base).rstrip("/")
+            env = str(cfg.get("api_key_env") or "")
+            key = auth.Store().api_keys().get(env) or os.environ.get(env) or ""
+            if not key:
+                raise ApiError(409, "No saved key for the active connection.")
+            model = str(cfg.get("speech_model") or "gpt-4o-mini-tts")
+            body = json.dumps({"model": model, "input": text, "voice": str(data.get("voice") or "alloy"),
+                               "response_format": "mp3"}).encode()
+            request = urllib.request.Request(base + "/audio/speech", data=body, headers={
+                "Authorization": "Bearer " + key, "Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(request, timeout=60) as response:
+                    audio = response.read(8 * 1024 * 1024 + 1)
+            except Exception as exc:  # noqa: BLE001
+                raise ApiError(502, f"The speech service refused the request: {exc}") from None
+            if len(audio) > 8 * 1024 * 1024:
+                raise ApiError(502, "The speech reply was too large.")
+            return {"audio": base64.b64encode(audio).decode(), "mime": "audio/mpeg"}
+
         if parts == ["api", "projects"]:
             return {"path": hub.list_project(data.get("path"), not data.get("remove"))}
         if parts == ["api", "settings"]:

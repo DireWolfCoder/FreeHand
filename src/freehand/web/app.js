@@ -6022,10 +6022,27 @@ function setListening(on) {
   }
 }
 
-function speak(text) {
-  if (!voiceOn || !text || !("speechSynthesis" in window)) return;
+let spokenAudio = null;
+async function speak(text) {
+  if (!voiceOn || !text) return;
+  const clean = text.replace(/[`*_#>\[\]()-]/g, " ").replace(/\s+/g, " ").trim();
+  if (!clean) return;
+  // Voice pilot: prefer the active connection's speech endpoint (Foundry/Bifrost), fall back to the browser voice.
+  try {
+    const response = await fetch("/api/speak", { method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: clean.slice(0, 4000) }) });
+    if (!response.ok) throw new Error(String(response.status));
+    const data = await response.json();
+    if (!data.audio) throw new Error("no audio");
+    if (spokenAudio) { spokenAudio.pause(); spokenAudio = null; }
+    spokenAudio = new Audio("data:" + data.mime + ";base64," + data.audio);
+    await spokenAudio.play();
+    return;
+  } catch { /* fall through to the browser voice */ }
+  if (!("speechSynthesis" in window)) return;
   speechSynthesis.cancel();
-  const utterance = new SpeechSynthesisUtterance(text.replace(/[`*_#>-]/g, " ").replace(/\s+/g, " ").trim());
+  const utterance = new SpeechSynthesisUtterance(clean);
   utterance.rate = 1.05;
   speechSynthesis.speak(utterance);
 }
