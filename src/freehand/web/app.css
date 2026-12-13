@@ -1815,3 +1815,18 @@ dialog.settings .connections-panel .connection-model-row .wb-field input { width
     width: 0; flex: 1; min-width: 0;
   }
 }
+
+/* ---- voice pilot ---- */
+#mic { position: relative; }
+#mic.listening { color: var(--red); background: var(--hover); }
+.mic-ring { position: absolute; inset: -3px; border-radius: 10px; pointer-events: none; }
+.mic-ring i { position: absolute; inset: 0; border-radius: 10px;
+  border: 2px solid transparent; border-top-color: var(--c);
+  animation: mic-spin 1.1s linear infinite; }
+.mic-ring i:nth-child(2) { animation-delay: -0.157s; }
+.mic-ring i:nth-child(3) { animation-delay: -0.314s; }
+.mic-ring i:nth-child(4) { animation-delay: -0.471s; }
+.mic-ring i:nth-child(5) { animation-delay: -0.628s; }
+.mic-ring i:nth-child(6) { animation-delay: -0.785s; }
+.mic-ring i:nth-child(7) { animation-delay: -0.942s; }
+@keyframes mic-spin { to { transform: rotate(360deg); } }
