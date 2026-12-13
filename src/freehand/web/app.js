@@ -6063,7 +6063,15 @@ function startListening() {
       input.value = (input.value ? input.value.replace(/\s+$/, "") + " " : "") + (final || interim);
       input.dispatchEvent(new Event("input", { bubbles: true }));
     };
-    recognition.onend = () => setListening(false);
+    recognition.onend = () => {
+      setListening(false);
+      // Voice pilot: hands-free — when listening ends with recognized text, send it straight away.
+      const text = input.value.trim();
+      if (voiceOn && text && !$("send").classList.contains("empty") && !$("send").disabled) {
+        input.value = "";
+        send();
+      }
+    };
     recognition.onerror = () => setListening(false);
     recognition.start();
     setListening(true);
