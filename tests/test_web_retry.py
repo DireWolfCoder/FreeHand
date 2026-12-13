@@ -119,3 +119,22 @@ def test_controller_snapshot_keeps_retry_until_progress_or_turn_end(tmp_path):
         assert c.state()["retry"] is None
     finally:
         c.closed = True
+
+
+def test_model_fallback_removes_failed_output_keeps_tools_and_updates_model(page):
+    begin(page)
+    show(page, {'type': 'tool_start', 'name': 'bash', 'args': {'command': 'echo checked'}})
+    show(page, {'type': 'tool_end', 'name': 'bash', 'ok': True, 'output': 'checked', 'status': 'exit 0'})
+    show(page, {'type': 'model_call', 'turn': 2})
+    show(page, {'type': 'text', 'delta': 'Unaccepted partial answer'})
+    show(page, {'type': 'retry', 'reason': 'HTTP 429', 'wait_s': 10, 'attempt': 1, 'max_retries': 5})
+    show(page, {'type': 'model_fallback', 'previous': '<img src=x onerror=alert(1)>', 'model': 'next',
+                'state': {'busy': True, 'model': 'next', 'provider': 'openai-chat', 'cwd': '/synthetic', 'project': None}})
+    assert not page.eval("Boolean(view.retry || log.querySelector('.retry-status'))")
+    assert 'Unaccepted' not in page.eval('log.textContent')
+    assert page.eval("log.querySelectorAll('[data-kind=tool]').length") == 1
+    assert page.eval('view.state.model') == 'next'
+    assert 'Model throttled' in page.eval('log.textContent')
+    assert not page.eval("Boolean(log.querySelector('.receipt img'))")
+    show(page, {'type': 'text', 'delta': 'Recovered answer'})
+    assert page.eval("log.querySelectorAll('.say:not(.think)').length") == 1

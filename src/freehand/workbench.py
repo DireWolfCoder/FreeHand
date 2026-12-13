@@ -212,7 +212,7 @@ def save_scripts(project: str, items: Any) -> list[dict]:
 ADVANCED = {"provider", "model", "api_base", "api_key_env", "auth", "reasoning_effort", "gateway",
             "request_extra", "bash_timeout_s", "retry_budget_s", "shell_environment_policy", "request_max_retries",
             "stream_max_retries", "unbounded_connection_retries", "stream_idle_timeout_ms", "compaction",
-            "context_window", "max_output_tokens", "model_options", "service_tier"}
+            "context_window", "max_output_tokens", "model_options", "service_tier", "model_fallbacks"}
 
 
 def validate_advanced(values: dict) -> None:
@@ -251,6 +251,11 @@ def validate_advanced(values: dict) -> None:
                     "Service tier must be a nonempty name, or null to leave it unspecified.")
         elif key in ("context_window", "max_output_tokens"):
             require(type(value) is int and 1 <= value <= 100_000_000, f"Invalid {key} token limit.")
+        elif key == "model_fallbacks":
+            require(isinstance(value, list) and len(value) <= 10
+                    and all(isinstance(m, str) and 0 < len(m) <= 200 and m.strip() == m
+                            and not any(ord(c) < 32 for c in m) for m in value),
+                    "Model fallbacks must be at most ten compatible approved model IDs.")
         elif key == "model_options":
             require(isinstance(value, dict) and len(value) <= 200, "Model options must be an object of model IDs.")
             allowed = {"context_window", "max_output_tokens", "reasoning_effort", "request_extra", "service_tier"}
@@ -369,7 +374,8 @@ class Workbench:
                     state = "interrupted"
                 config = read_json(s["path"] / "config.json")
                 service = ui.service_text(config, str(meta.get("auth") or ""))
-                row.update({"created": s.get("created", ""), "updated": s["updated"], "cost": meta.get("cost_usd", 0),
+                row.update({"project_id": session.project_path(s) or "", "created": s.get("created", ""),
+                            "updated": s["updated"], "cost": meta.get("cost_usd", 0),
                             "cost_known": meta.get("cost_known", True), "model": config.get("model", ""),
                             # a plan is not billed by the token: its cost is what the same use would cost by key
                             "service": service, "plan": service in ui.PLAN_SERVICES,

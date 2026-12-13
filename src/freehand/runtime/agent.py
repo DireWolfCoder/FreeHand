@@ -220,6 +220,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "send_reasoning": "auto",
     "request_extra": None,
     "accounts": None,
+    "model_fallbacks": [],
     "retry_budget_s": None,
     "request_max_retries": 4,
     "stream_max_retries": 5,
@@ -1169,7 +1170,10 @@ class Agent:
             except _providers.HTTPStatusError as exc:
                 err = ModelError(exc.status, exc.body)
                 # Some servers (Apple's `fm serve`) report an overflow as a 5xx; resending cannot make it fit.
-                if exc.status < 500 or err.code in NON_RETRYABLE_CODES or _compaction.overflow(err) or attempt == limit:
+                throttled = self.cfg.get("model_fallbacks") and err.code in (
+                    "rate_limit_exceeded", "rate_limit_error", "throttled")
+                if (exc.status < 500 or throttled or err.code in NON_RETRYABLE_CODES
+                        or _compaction.overflow(err) or attempt == limit):
                     raise
                 wait = exc.retry_after if exc.retry_after is not None else retry_delay(attempt)
                 if not self._backoff(wait, f"HTTP {exc.status}", attempt, exc.status, error_detail(exc.body),
@@ -1252,12 +1256,40 @@ class Agent:
             return f"{host} sent a reply that could not be read{retried}: {detail}"
         return f"{host} answered HTTP {status}: {detail}"
 
+    def _fallback_model(self, tried: set[str]) -> bool:
+        """Try each explicitly approved same-API model once; keep endpoint and credentials unchanged."""
+        models = self.cfg.get("model_fallbacks")
+        if self.provider.name != _providers.CHAT or self._compacting or not isinstance(models, list):
+            return False
+        if (not all(isinstance(m, str) and m.strip() == m and 0 < len(m) <= 200
+                    and not any(ord(c) < 32 for c in m) for m in models) or len(models) > 10
+                or "model" in (self.cfg.get("request_extra") or {})):
+            return False
+        previous = self.cfg.get("model")
+        selected = next((m for m in models if m not in tried), None)
+        if selected is None:
+            return False
+        tried.add(selected)
+        self.cfg["model"] = selected
+        # Earlier provider-specific reasoning is not transferable to another model; retain it on disk.
+        self.cfg["send_reasoning"] = False
+        self.cfg["pricing_per_token"] = None
+        self.cfg["context_window"] = None
+        raw = json.loads((self.h / "config.json").read_text(encoding="utf-8"))
+        raw.update(model=selected, send_reasoning=False, pricing_per_token=None, context_window=None)
+        write_json(self.h / "config.json", raw)
+        self.log(f"Model {previous} was throttled; trying approved fallback {selected} on the same connection.")
+        self.journal("model_fallback", previous=previous, model=selected, reason="throttled")
+        self.observe("model_fallback", previous=previous, model=selected, reason="throttled")
+        return True
+
     def call_model(self) -> dict[str, Any]:
         force_refresh = refreshed = False
         unreadable = retries = connection_retries = 0
         limit = self._retry_limit("stream_max_retries")
         self._retry_waited = 0.0
         last: Exception | None = None
+        tried_models = {str(self.cfg.get("model"))}
         while True:
             self._check_cancel()
             retry_after, status, detail = None, None, ""
@@ -1291,6 +1323,13 @@ class Agent:
                     continue
                 if last.code in NON_RETRYABLE_CODES:
                     raise last from None
+                if (exc.status == 429 or (exc.status >= 500 and last.code in
+                                         ("rate_limit_exceeded", "rate_limit_error", "throttled"))):
+                    if self._fallback_model(tried_models):
+                        retries = 0
+                        continue
+                    if self.cfg.get("model_fallbacks"):
+                        raise last from None
                 # HTTP 5xx has already used its request retries. Only server advice permits another batch.
                 rate_limit = last.code in ("rate_limit_exceeded", "rate_limit_error")
                 if not (exc.status in (408, 409) or (exc.status == 429 and rate_limit)
@@ -1304,6 +1343,12 @@ class Agent:
                 if (exc.code in NON_RETRYABLE_CODES or image_input_error(exc.body) or _compaction.overflow(last)
                         or (self.edited_pending and last.rejects_transcript_edit())):
                     raise last from None
+                if exc.code in ("rate_limit_exceeded", "rate_limit_error", "throttled"):
+                    if self._fallback_model(tried_models):
+                        retries = 0
+                        continue
+                    if self.cfg.get("model_fallbacks"):
+                        raise last from None
                 retry_after = exc.retry_after
                 if exc.code in ("server_overloaded", "policy_capacity_unavailable") and retry_after is None:
                     raise last from None

@@ -44,7 +44,7 @@ def doing(event: dict[str, Any], was: dict[str, Any] | None) -> dict[str, Any] |
     conversation's own live line keeps it: what Activity shows, so it says what the conversation says."""
     kind = event.get("type")
     label = {"label": was["label"]} if was and was.get("label") else {}
-    if kind in ("model_call", "reasoning", "tool_end", "retry_end"):
+    if kind in ("model_call", "reasoning", "tool_end", "retry_end", "model_fallback"):
         return was if kind == "reasoning" and was and was["kind"] == "thinking" else {"kind": "thinking", **label}
     if kind == "text":
         return was if was and was["kind"] == "writing" else {"kind": "writing", **label}
@@ -260,7 +260,7 @@ class Controller:
             if kind == "retry":
                 self.retry = dict(event)
             elif kind in ("model_call", "text", "reasoning", "tool_start", "retry_end", "turn_end",
-                          "transport_fallback"):
+                          "transport_fallback", "model_fallback"):
                 self.retry = None
             self.doing = doing(event, self.doing)
             if kind == "transport_fallback":
@@ -465,6 +465,9 @@ class Controller:
         elif kind == "retry":
             self._said = ""                               # the call streams the whole reply again
             self.emit({"type": "retry", **data})
+        elif kind == "model_fallback":
+            self._said = ""
+            self.emit({"type": kind, **data, "state": self.state()})
         elif kind == "transport_fallback":
             self._said = ""
             self.emit({"type": kind, **data})

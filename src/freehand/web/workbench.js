@@ -855,15 +855,17 @@
     async tasks(body) {
       // Cards are kept by conversation and changed in place as the list is fetched again, so a clock keeps
       // running, a button pressed keeps its state, and a card that leaves the tab folds away instead of vanishing.
-      let filter = "open", items = [], navigating = "";
+      let filter = "open", project = null, projectSignature = "", items = [], navigating = "";
       const cards = new Map(), list = el("div", "act-list"), tabs = el("div", "wb-tabs act-tabs");
       const bar = el("div", "act-bar"), all = el("button", "btn act-all", tr("Mark all reviewed", "全部标为已查看"));
       all.type = "button";
       bar.append(tabs, all);
+      const projects = el("div", "act-projects");
+      projects.setAttribute("aria-label", tr("Open tasks by project", "按项目查看未完成任务"));
       const hint = text(tr("Open tasks stay here until you mark them complete. Newest created first. "
-        + "Ctrl+↑ / Ctrl+↓ to browse; arrow keys also work in the list.",
-      "未完成任务会保留在这里，直到你标为完成。按创建时间倒序。Ctrl+↑ / Ctrl+↓ 浏览，也可在列表中使用方向键。"), "note");
-      body.replaceChildren(bar, hint, list);
+        + "Ctrl+↑ / Ctrl+↓ to browse; Ctrl+→ jumps to the next open task not running.",
+      "未完成任务会保留在这里，直到你标为完成。按创建时间倒序。Ctrl+↑ / Ctrl+↓ 浏览；Ctrl+→ 跳到下一个未运行的未完成任务。"), "note");
+      body.replaceChildren(bar, projects, hint, list);
       const reviewedAt = (s) => (s.id in seen ? seen[s.id] : s.seen || 0);
       const unread = (s) => !s.busy && s.updated > reviewedAt(s) + 1;
       const failed = (s) => !s.busy && ["error", "failed", "interrupted"].includes(s.status);
@@ -871,7 +873,9 @@
       const tests = { open: (s) => !taskCompleted(s.id), completed: (s) => taskCompleted(s.id),
         running: (s) => s.busy && !taskCompleted(s.id), failed: (s) => failed(s) && unread(s),
         unread, all: () => true };
-      const visible = () => items.filter(tests[filter]).sort((a, b) =>
+      const projectKey = (s) => s.project_id || s.project || "No project";
+      const inProject = (s) => project === null || projectKey(s) === project;
+      const visible = () => items.filter((s) => tests[filter](s) && inProject(s)).sort((a, b) =>
         (Date.parse(b.created) || 0) - (Date.parse(a.created) || 0) || b.id.localeCompare(a.id));
       const selectCard = () => {
         for (const [id, card] of cards) {
@@ -1043,9 +1047,46 @@
         if (!none && shown) shown.remove();
         all.hidden = !(filter === "failed" || filter === "unread") || none;
       };
+      const drawProjects = () => {
+        // Count every open task, not just unread replies or the selected project's tasks.
+        const groups = new Map();
+        for (const s of items.filter(tests.open)) {
+          const key = projectKey(s), group = groups.get(key) || {name: s.project, count: 0};
+          group.count++; groups.set(key, group);
+        }
+        projects.hidden = false;
+        const signature = JSON.stringify([project, [...groups], items.filter(tests.open).length]);
+        if (signature === projectSignature) return;
+        projectSignature = signature;
+        const chip = (key, name, count) => {
+          const node = el("button", "btn", name);
+          node.type = "button";
+          node.dataset.project = key ?? "";
+          node.setAttribute("aria-pressed", String(project === key));
+          node.classList.toggle("on", project === key);
+          node.append(el("span", "count", String(count)));
+          if (key !== null) node.title = key;
+          node.addEventListener("click", () => {
+            project = key;
+            for (const card of cards.values()) card.remove();
+            cards.clear(); list.replaceChildren();
+            load().catch(() => {});
+          });
+          return node;
+        };
+        projects.replaceChildren(chip(null, tr("All projects", "全部项目"), items.filter(tests.open).length));
+        for (const [key, group] of [...groups].sort((a, b) => (a[1].name || a[0]).localeCompare(b[1].name || b[0])))
+          projects.append(chip(key, group.name === "No project" ? tr("No project", "无项目")
+            : group.name || key, group.count));
+        // Keep an empty selected project recoverable when its last task is completed.
+        if (project !== null && !groups.has(project))
+          projects.append(chip(project, items.find((s) => projectKey(s) === project)?.project || project, 0));
+        projects.hidden = false;
+      };
       const drawTabs = () => {
         for (const tab of tabs.children) {
-          const n = tab.dataset.filter === "all" ? 0 : items.filter(tests[tab.dataset.filter]).length;
+          const n = tab.dataset.filter === "all" ? 0
+            : items.filter((s) => tests[tab.dataset.filter](s) && inProject(s)).length;
           tab.classList.toggle("on", tab.dataset.filter === filter);
           tab.querySelector(".count").textContent = n ? String(n) : "";
         }
@@ -1068,6 +1109,7 @@
         }
         selectCard();
         drawTabs();
+        drawProjects();
         drawEmpty();
       };
       for (const [key, en, zh] of [["open", "Open", "未完成"], ["completed", "Completed", "已完成"],
@@ -1087,11 +1129,29 @@
         });
         tabs.append(tab);
       }
-      all.addEventListener("click", () => review(items.filter(tests[filter]).map((s) => s.id)));
+      all.addEventListener("click", () => review(visible().map((s) => s.id)));
       const navigate = (event) => {
         if (!active(body) || event.defaultPrevented || event.isComposing || dialog.open
-          || event.shiftKey || event.altKey || event.metaKey || !["ArrowUp", "ArrowDown"].includes(event.key)
+          || event.shiftKey || event.altKey || event.metaKey || !["ArrowUp", "ArrowDown", "ArrowRight"].includes(event.key)
           || event.target.closest?.("input, textarea, select, [contenteditable], .termdock")) return;
+        if (event.key === "ArrowRight") {
+          if (!event.ctrlKey) return;
+          // A reply/idle/error may need the person; a busy or explicitly completed task does not.
+          // Use creation order across filters, wrap once, and never select the current task again.
+          const ordered = items.filter((s) => tests.open(s) && inProject(s)).sort((a, b) =>
+            (Date.parse(b.created) || 0) - (Date.parse(a.created) || 0) || b.id.localeCompare(a.id));
+          const id = navigating || view.session, at = ordered.findIndex((s) => s.id === id);
+          const after = at < 0 ? ordered : [...ordered.slice(at + 1), ...ordered.slice(0, at)];
+          const next = after.find((s) => !s.busy && s.id !== id);
+          event.preventDefault(); event.stopImmediatePropagation();
+          if (!next) { toast(tr("No other open task waiting", "没有其他待处理任务")); return; }
+          navigating = next.id;
+          if (filter !== "open") tabs.querySelector('[data-filter="open"]').click();
+          load().then(() => { if (navigating === next.id) go(next.id, true); }).catch(() => {
+            if (navigating === next.id) navigating = "";
+          });
+          return;
+        }
         if (!event.ctrlKey && !event.target.matches?.(".act-card")) return;
         const shown = visible(), id = navigating || view.session;
         const at = shown.findIndex((s) => s.id === id);

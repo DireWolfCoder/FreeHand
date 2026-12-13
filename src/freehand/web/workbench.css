@@ -188,3 +188,10 @@ dialog.settings .card.conn-sub .model-checklist-row input[type="checkbox"] { wid
 dialog.settings .card.conn-sub .model-checklist-row .model-checklist-name { overflow-wrap: anywhere; }
 dialog.settings .card.conn-sub .model-checklist-row .model-checklist-mark { color: var(--muted);
   font-size: 11.5px; flex: none; }
+
+/* Project chips count open tasks independently of the current drill-down. */
+.act-projects { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+.act-projects[hidden] { display: none; }
+.act-projects .btn { height: 28px; border-radius: 999px; font-size: 12px; padding: 0 10px; }
+.act-projects .on { background: var(--fill); color: var(--ink); }
+.act-projects .count { margin-left: 6px; font-variant-numeric: tabular-nums; opacity: .65; }

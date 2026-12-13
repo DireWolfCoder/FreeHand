@@ -129,3 +129,72 @@ def test_clicking_preserves_activity_scroll_and_filter(client, chrome_page):
     assert page.eval("document.querySelector('.act-tabs .on').dataset.filter") == "all"
     assert page.eval("view.drawer") == "workbench"
     assert not page.exceptions
+
+
+def test_ctrl_right_skips_busy_and_completed_wraps_and_preserves_draft(client, chrome_page):
+    page = chrome_page
+    ids = queue(client, page)
+    busy = client.hub.controller(ids[1])
+    try:
+        busy.busy = True
+        page.eval("freehandWorkbench.open('tasks')")
+        page.wait_for("Boolean(document.querySelector('.act-stop'))")
+        page.eval(f"[...document.querySelectorAll('.act-card')].find(c => c.dataset.id === {ids[2]!r}).click()")
+        page.wait_for(f"view.session === {ids[2]!r} && Boolean(view.state)")
+        key(page, "ArrowRight", 2)
+        page.wait_for(f"view.session === {ids[0]!r}")
+        key(page, "ArrowRight", 2)
+        page.wait_for(f"view.session === {ids[2]!r}")  # wrap past the running task
+        page.eval(f"setTaskCompleted({ids[0]!r}, 123)")
+        page.wait_for("document.querySelectorAll('.act-card:not(.leaving)').length === 2")
+        key(page, "ArrowRight", 2)
+        assert page.eval("view.session") == ids[2]  # no eligible alternative
+        page.eval("input.focus(); setInput('draft must survive')")
+        key(page, "ArrowRight", 2)
+        assert page.eval("input.value") == "draft must survive"
+        assert page.eval("view.session") == ids[2]
+        page.eval(f"setTaskCompleted({ids[0]!r}, 0)")
+        page.wait_for("document.querySelectorAll('.act-card:not(.leaving)').length === 3")
+        page.eval("document.querySelector('.act-tabs [data-filter=running]').click()")
+        page.wait_for("document.querySelectorAll('.act-card:not(.leaving)').length === 1")
+        page.eval("document.querySelector('.act-card').focus()")
+        key(page, "ArrowRight", 2)
+        page.wait_for(f"view.session === {ids[0]!r} && Boolean(view.state)")
+        assert page.eval("document.querySelector('.act-tabs .on').dataset.filter") == "open"
+        assert page.eval("view.drawer") == "workbench"
+    finally:
+        busy.busy = False
+    assert all(client.hub.controller(sid).agent.meta["model_calls"] == 0 for sid in ids)
+    assert not page.exceptions
+
+
+def test_open_project_counts_filter_navigation_and_completion(client, chrome_page, monkeypatch):
+    page = chrome_page
+    ids = queue(client, page)
+    from freehand import session
+
+    monkeypatch.setattr(session, 'project_path',
+                        lambda s: '/synthetic/Beta' if s['id'] == ids[0] else '/synthetic/Alpha')
+    page.eval("freehandWorkbench.open('tasks')")
+    page.wait_for("document.querySelectorAll('.act-projects button').length === 3")
+    assert page.eval("document.querySelector('.act-projects [data-project=\"/synthetic/Alpha\"] .count').textContent") == '2'
+    assert page.eval("document.querySelector('.act-projects [data-project=\"/synthetic/Beta\"] .count').textContent") == '1'
+    page.eval("document.querySelector('.act-projects [data-project=\"/synthetic/Alpha\"]').click()")
+    page.wait_for("document.querySelectorAll('.act-card:not(.leaving)').length === 2")
+    assert cards(page) == ids[:0:-1]
+    page.eval("document.querySelector('.act-card').click()")
+    page.wait_for(f"view.session === {ids[2]!r} && Boolean(view.state)")
+    key(page, 'ArrowRight', 2)
+    page.wait_for(f"view.session === {ids[1]!r}")
+    key(page, 'ArrowRight', 2)
+    page.wait_for(f"view.session === {ids[2]!r}")  # stays inside project
+    page.eval("document.querySelector('.act-card.selected .act-complete').click()")
+    page.wait_for("document.querySelector('.act-projects [data-project=\"/synthetic/Alpha\"] .count').textContent === '1'")
+    page.eval(f"setTaskCompleted({ids[1]!r}, 123)")
+    page.wait_for("document.querySelector('.act-projects [data-project=\"/synthetic/Alpha\"] .count').textContent === '0'")
+    assert not cards(page)
+    page.eval("document.querySelector('.act-projects [data-project=\"\"]').click()")
+    page.wait_for("document.querySelectorAll('.act-card:not(.leaving)').length === 1")
+    assert cards(page) == [ids[0]]
+    assert all(client.hub.controller(sid).agent.meta['model_calls'] == 0 for sid in ids)
+    assert not page.exceptions

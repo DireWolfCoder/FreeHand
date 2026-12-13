@@ -1600,7 +1600,7 @@ const atWork = (state) => Boolean(state && (state.busy || state.elsewhere));
 const FOLDS_LIVE = new Set(["model_call", "tool_start", "tool_end", "context_edit"]);
 
 const CALL_THROUGH = new Set(["reasoning", "text", "tool_start", "assistant", "context_edit", "turn_end", "interrupt",
-  "retry_end", "transport_fallback"]);
+  "retry_end", "transport_fallback", "model_fallback"]);
 
 function show(ev) {
   if (ev.type === "user") {
@@ -1619,6 +1619,10 @@ function show(ev) {
   }
   if (view.retry && CALL_THROUGH.has(ev.type)) { view.retry = null; drawRetry(); }
   showEvent(ev);
+  // The personal desktop voice adapter reads live replies only; replayed history is never spoken.
+  if (!view.replaying) desktop?.pilotChatEvent?.({
+    type: ev.type, text: ev.text, delta: ev.delta, status: ev.status, session: view.session,
+  });
   const busy = atWork(view.state);
   if ((ev.type === "user" || ev.type === "model_call") && (busy || ev.type === "model_call")) ensureLive();
   if (FOLDS_LIVE.has(ev.type) && busy) foldLive();
@@ -1877,6 +1881,12 @@ function showEvent(ev) {
       working("thinking");
       break;
     case "retry_end":
+      break;
+    case "model_fallback":
+      rollbackCall();
+      if (ev.state) setState(ev.state);
+      add(el("div", "receipt", `Model throttled · ${ev.previous} → ${ev.model}`));
+      working("thinking");
       break;
     case "transport_fallback":
       rollbackCall();
@@ -2611,6 +2621,7 @@ function setStopping(on) {
 }
 function setState(state) {
   view.state = state;
+  desktop?.pilotChatEvent?.({ type: "state", busy: atWork(state), session: view.session });
   if (syncModels() && state) prefetchModels();
   syncWaiting(state);
   queueMicrotask(() => dispatchEvent(new Event("freehand-state")));   // workspace tools follow the current session
