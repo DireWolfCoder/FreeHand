@@ -3569,7 +3569,10 @@ function clearSession(loading = false) {
                        userMessages: new Set(), sent: [], workDescription: "" });
   bringDraft();
   setWorking(false);
-  closeDrawer();
+  // Activity belongs to the person, not the selected conversation: Ctrl+N keeps that panel open, like opening
+  // another conversation does; anything else in the drawer closes. The left sidebar never opens on its own.
+  if (!(view.drawer === "workbench" && window.freehandWorkbench?.selected() === "tasks")) closeDrawer();
+  $("app").classList.remove("nav"); drawSideButtons();
   if (location.hash) history.pushState(null, "", location.pathname);
   log.replaceChildren(welcome());
   toBottom();
