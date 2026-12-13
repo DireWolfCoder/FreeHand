@@ -5,6 +5,9 @@ const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 contextBridge.exposeInMainWorld("freehandDesktop", {
   platform: process.platform,
+  pilotWindowsClipboardImage: () => ipcRenderer.invoke("pilot-windows-clipboard-image"),
+  pilotWindowsPickFiles: process.env.FREEHAND_PILOT_DARK_FRAME === "1"
+    ? () => ipcRenderer.invoke("pilot-windows-pick-files") : null,
   pickFolder: () => ipcRenderer.invoke("pick-folder"),
   setShortcuts: (keys) => ipcRenderer.invoke("set-shortcuts", keys),
   saveAs: (name) => ipcRenderer.invoke("save-as", String(name)),

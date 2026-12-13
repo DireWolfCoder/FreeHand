@@ -5872,10 +5872,53 @@ input.addEventListener("keydown", (event) => {
 });
 input.addEventListener("paste", (event) => {
   const files = [...(event.clipboardData?.files || [])];
-  if (files.length) { event.preventDefault(); attach(files); }
+  if (files.length) { event.preventDefault(); attach(files); return; }
+  if (!event.isTrusted || !desktop?.pilotWindowsClipboardImage || desktop.platform !== "linux") return;
+  const text = event.clipboardData?.getData("text/plain") || "";
+  const key = draftKey(), start = input.selectionStart, end = input.selectionEnd;
+  event.preventDefault();
+  desktop.pilotWindowsClipboardImage().then(async (image) => {
+    if (draftKey() !== key) return; // Do not insert content into a different conversation.
+    if (!image) {
+      if (text) { input.setRangeText(text, start, end, "end"); input.dispatchEvent(new Event("input", { bubbles: true })); grow(); }
+      return;
+    }
+    // Decode locally: the app's content-security policy intentionally blocks
+    // fetching data: URLs, even though it permits displaying image data.
+    const raw = atob(image.base64);
+    const bytes = Uint8Array.from(raw, (c) => c.charCodeAt(0));
+    const blob = new Blob([bytes], { type: image.mime });
+    if (image.mime === "image/png") { attach([new File([blob], "screenshot.png", { type: "image/png" })]); return; }
+    const bitmap = await createImageBitmap(blob);
+    const canvas = document.createElement("canvas"); canvas.width = bitmap.width; canvas.height = bitmap.height;
+    canvas.getContext("2d").drawImage(bitmap, 0, 0); bitmap.close();
+    const png = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+    if (!png) throw new Error("Image conversion failed");
+    attach([new File([png], "screenshot.png", { type: "image/png" })]);
+  }).catch(() => toast("Could not paste this screenshot. Try copying it again."));
 });
 input.addEventListener("blur", () => setTimeout(hidePopup, 150));
-$("attach").addEventListener("click", () => $("file").click());
+$("attach").addEventListener("click", async () => {
+  if (!desktop?.pilotWindowsPickFiles) { $("file").click(); return; }
+  const key = draftKey();
+  try {
+    const files = await desktop.pilotWindowsPickFiles();
+    if (draftKey() !== key) { if (files.length) toast("Please select the files again in this conversation."); return; }
+    for (const file of files) {
+      if (file.contentType) {
+        if (file.data === null) { toast(`${file.name}: file is too large to attach`); continue; }
+        const bytes = Uint8Array.from(atob(file.data), (c) => c.charCodeAt(0));
+        const ext = file.name.split(".").pop().toLowerCase();
+        const mime = file.contentType === "image" ? `image/${ext === "jpg" ? "jpeg" : ext}` : "text/plain";
+        attach([new File([bytes], file.name, { type: mime })]);
+      } else if (!view.files.some((f) => f.path === file.path)) {
+        view.files.push({ name: file.name, size: file.size, path: file.path });
+        draftFiles[key] = view.files;
+        saveDrafts(); drawThumbs();
+      }
+    }
+  } catch { toast("Could not open the Windows file chooser. Please try again."); }
+});
 $("file").addEventListener("change", (event) => { attach([...event.target.files]); event.target.value = ""; });
 // Files dropped anywhere on the window attach to the message (the input lights up while they are over it).
 const carriesFiles = (event) => [...(event.dataTransfer?.types || [])].includes("Files");

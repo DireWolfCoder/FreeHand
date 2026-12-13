@@ -6,7 +6,7 @@
 // shows them. The server ends by itself once idle. Sessions, settings and credentials are the terminal's, in
 // ~/.freehand.
 const { app, BrowserWindow, Menu, dialog, ipcMain, shell, nativeImage, nativeTheme, screen } = require("electron");
-const { spawn } = require("node:child_process");
+const { spawn, execFile } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -218,9 +218,23 @@ function createWindow(url) {
     backgroundColor: nativeTheme?.shouldUseDarkColors ? "#0f0f11" : "#ffffff",
     // on macOS the page draws its own top edge and the window's buttons sit in the sidebar
     ...(process.platform === "darwin" ? { titleBarStyle: "hiddenInset" } : {}),
+    // Personal WSL pilot: use a dark, compact title bar with window controls.
+    ...(process.platform === "linux" && process.env.FREEHAND_PILOT_DARK_FRAME === "1" ? {
+      titleBarStyle: "hidden", titleBarOverlay: { color: "#101012", symbolColor: "#e5e5e5", height: 32 },
+      autoHideMenuBar: true,
+    } : {}),
     webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false,
                       sandbox: true },
   });
+  if (process.platform === "linux" && process.env.FREEHAND_PILOT_DARK_FRAME === "1") {
+    win.setMenuBarVisibility(false);
+    win.webContents.on("dom-ready", () => {
+      void win.webContents.insertCSS("html::before{content:'';position:fixed;top:0;left:0;right:0;height:32px;" +
+        "background:#101012;-webkit-app-region:drag;z-index:9999}" +
+        "html{overflow:hidden}body{box-sizing:border-box;padding-top:32px;overflow:hidden}" +
+        "#app{height:100%;margin-top:0}");
+    });
+  }
   if (!app.isPackaged) {
     require("./development").install(win.webContents.session,
       path.join(__dirname, "..", "src", "freehand", "web"), () => allowedOrigin);
@@ -251,7 +265,10 @@ function createWindow(url) {
         "const check = () => typeof view !== 'undefined' && view.overview || Date.now() - started > 10000 " +
         "? resolve() : setTimeout(check, 100); check();})");
       const report = await win.webContents.executeJavaScript(
-        "({title: document.title, page: Boolean(document.getElementById('app')), " +
+        "({viewportHeight: window.innerHeight, documentHeight: document.documentElement.scrollHeight, " +
+        "appTop: document.getElementById('app')?.getBoundingClientRect().top, " +
+        "appBottom: document.getElementById('app')?.getBoundingClientRect().bottom, " +
+        "title: document.title, page: Boolean(document.getElementById('app')), " +
         "bridge: typeof window.freehandDesktop?.pickFolder, about: document.getElementById('about')?.textContent, " +
         "headerButtons: document.querySelectorAll('.head-tools > button').length, " +
         "workspaceOverview: Boolean(document.querySelector('.workspace-menu.icon')), " +
@@ -269,6 +286,7 @@ function createWindow(url) {
     const reveal = () => {
       if (shown || !win || win.isDestroyed()) return;
       shown = true;
+      if (process.platform === "linux" && process.env.FREEHAND_PILOT_DARK_FRAME === "1") win.maximize();
       win.show();
     };
     win.once("ready-to-show", reveal);
@@ -289,6 +307,62 @@ function createWindow(url) {
 
 ipcMain.handle("pick-folder", (event) => { assertTrusted(event); return pickFolder(); });
 ipcMain.handle("last-folder", (event) => { assertTrusted(event); return selectedFolder(); });
+// Personal WSL pilot: the Windows chooser copies only explicitly selected files into a private WSL folder.
+let pilotPickerOpen = false;
+ipcMain.handle("pilot-windows-pick-files", (event) => {
+  assertTrusted(event);
+  if (pilotPickerOpen) return [];
+  if (process.env.FREEHAND_PILOT_DARK_FRAME !== "1" || !win?.isFocused() || !process.env.WSL_DISTRO_NAME)
+    throw new Error("Windows file chooser is unavailable");
+  const root = path.join(os.homedir(), "Greenstep-Brain", ".brain", "private", "freehand-selected");
+  fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+  const dir = fs.mkdtempSync(path.join(root, "selection-"));
+  const windowsDir = `\\\\wsl.localhost\\${process.env.WSL_DISTRO_NAME}${dir.replaceAll("/", "\\")}`;
+  const helper = path.join(__dirname, "..", "..", "windows-launcher", "pick-files-documents.exe");
+  pilotPickerOpen = true;
+  return new Promise((resolve, reject) => execFile(helper, [windowsDir],
+    { timeout: 600000, maxBuffer: 1024 * 1024 }, (err, stdout) => {
+      pilotPickerOpen = false;
+      try {
+        if (err) throw err;
+        const names = JSON.parse(stdout);
+        if (!Array.isArray(names) || names.length > 20) throw new Error("Invalid selection");
+        let transferred = 0;
+        const files = names.map((name) => {
+          if (typeof name !== "string" || path.basename(name) !== name || name === "." || name === "..")
+            throw new Error("Invalid filename");
+          const file = path.join(dir, name), stat = fs.lstatSync(file);
+          if (!stat.isFile() || stat.size > 50 * 1024 * 1024) throw new Error("Invalid file");
+          const contentType = /\.(png|jpe?g|gif|webp)$/i.test(name) ? "image" :
+            (/\.(txt|md|markdown|rst|log|csv|tsv|json|jsonl|ya?ml|toml|ini|cfg|conf|env|xml|html?|css|scss|less|js|mjs|cjs|jsx|ts|tsx|py|rb|go|rs|java|kt|kts|swift|c|h|cc|cpp|hpp|cs|m|mm|php|pl|lua|r|sql|sh|bash|zsh|fish|ps1|bat|vue|svelte|tex|bib|diff|patch|proto|graphql|gradle|make|mk|cmake|dockerfile|gitignore|lock)$/i.test(name)
+              || /^(Makefile|Dockerfile|LICENSE|README|Gemfile|Procfile)$/i.test(name) ? "text" : "");
+          const limit = contentType === "image" ? 4000000 : 200000;
+          if (contentType && stat.size <= limit) transferred += stat.size;
+          if (transferred > 32 * 1024 * 1024) throw new Error("Selection too large");
+          return { name, size: stat.size, path: file, contentType,
+            data: contentType && stat.size <= limit ? fs.readFileSync(file).toString("base64") : null };
+        });
+        if (!files.length) fs.rmdirSync(dir);
+        resolve(files);
+      } catch { fs.rmSync(dir, { recursive: true, force: true }); reject(new Error("Could not select files in Windows")); }
+    }));
+});
+// Personal WSL pilot: read Windows clipboard images only on an explicit paste in this focused window.
+ipcMain.handle("pilot-windows-clipboard-image", (event) => {
+  assertTrusted(event);
+  if (process.env.FREEHAND_PILOT_DARK_FRAME !== "1" || !win?.isFocused()) return null;
+  const helper = path.join(__dirname, "..", "..", "windows-launcher", "clipboard-image.exe");
+  return new Promise((resolve) => execFile(helper, [], { timeout: 5000, maxBuffer: 48 * 1024 * 1024 }, (err, stdout) => {
+    if (err) return resolve(null);
+    try {
+      const data = JSON.parse(stdout);
+      if (!/^(image\/png|image\/bmp)$/.test(data.mime || "") ||
+          typeof data.base64 !== "string" || data.base64.length > 45 * 1024 * 1024 ||
+          !/^[A-Za-z0-9+/]*={0,2}$/.test(data.base64)) return resolve(null);
+      resolve(data);
+    } catch { resolve(null); }
+  }));
+});
 ipcMain.on("folder", (event, folder) => { if (trusted(event)) rememberFolder(folder); });
 ipcMain.on("focus", (event) => {                     // a notification of the page was clicked
   if (!trusted(event) || !win) return;
@@ -323,6 +397,8 @@ ipcMain.on("attention", (event) => {                 // a turn ended while the p
 // A check of a build is an app of its own: with the app's folder it would find the open app's lock and quit at once,
 // reporting nothing, as if it had passed (and bring the open app's window forward).
 if (SMOKE) app.setPath("userData", fs.mkdtempSync(path.join(os.tmpdir(), "freehand-smoke-")));
+if (process.env.FREEHAND_PICKER_TEST === "1")
+  app.setPath("userData", path.join(os.homedir(), "Greenstep-Brain", ".brain", "private", "freehand-picker-pilot"));
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
