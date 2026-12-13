@@ -855,17 +855,49 @@
     async tasks(body) {
       // Cards are kept by conversation and changed in place as the list is fetched again, so a clock keeps
       // running, a button pressed keeps its state, and a card that leaves the tab folds away instead of vanishing.
-      let filter = "running", first = true, items = [];
+      let filter = "open", items = [], navigating = "";
       const cards = new Map(), list = el("div", "act-list"), tabs = el("div", "wb-tabs act-tabs");
       const bar = el("div", "act-bar"), all = el("button", "btn act-all", tr("Mark all reviewed", "全部标为已查看"));
       all.type = "button";
       bar.append(tabs, all);
-      body.replaceChildren(bar, list);
+      const hint = text(tr("Open tasks stay here until you mark them complete. Newest created first. "
+        + "Ctrl+↑ / Ctrl+↓ to browse; arrow keys also work in the list.",
+      "未完成任务会保留在这里，直到你标为完成。按创建时间倒序。Ctrl+↑ / Ctrl+↓ 浏览，也可在列表中使用方向键。"), "note");
+      body.replaceChildren(bar, hint, list);
       const reviewedAt = (s) => (s.id in seen ? seen[s.id] : s.seen || 0);
       const unread = (s) => !s.busy && s.updated > reviewedAt(s) + 1;
       const failed = (s) => !s.busy && ["error", "failed", "interrupted"].includes(s.status);
       // failed ones wait here until looked at, as the unread do: reviewed, they leave, and All still lists them
-      const tests = { running: (s) => s.busy, failed: (s) => failed(s) && unread(s), unread, all: () => true };
+      const tests = { open: (s) => !taskCompleted(s.id), completed: (s) => taskCompleted(s.id),
+        running: (s) => s.busy && !taskCompleted(s.id), failed: (s) => failed(s) && unread(s),
+        unread, all: () => true };
+      const visible = () => items.filter(tests[filter]).sort((a, b) =>
+        (Date.parse(b.created) || 0) - (Date.parse(a.created) || 0) || b.id.localeCompare(a.id));
+      const selectCard = () => {
+        for (const [id, card] of cards) {
+          const current = id === view.session;
+          card.classList.toggle("selected", current);
+          if (current) card.setAttribute("aria-current", "true"); else card.removeAttribute("aria-current");
+        }
+      };
+      const go = (id, reveal = false) => {
+        const card = cards.get(id);
+        if (!card || card.classList.contains("leaving")) return;
+        navigating = id;
+        card.focus({ preventScroll: true });
+        if (reveal) card.scrollIntoView({ block: "nearest" });
+        guard(async () => {
+          try { await openSession(id, false, { keepFocus: true }); }
+          finally { if (navigating === id) navigating = ""; selectCard(); }
+        })();
+      };
+      const complete = (s) => {
+        if (s.busy) return;
+        const before = completedTasks[s.id] || 0, value = before ? 0 : Date.now() / 1000;
+        setTaskCompleted(s.id, value);
+        toast(value ? tr("Task completed", "任务已完成") : tr("Task reopened", "任务已重新打开"),
+          [tr("Undo", "撤销"), () => setTaskCompleted(s.id, before)]);
+      };
       const ago = (ts) => {
         const m = Math.round(Math.max(Date.now() / 1000 - ts, 0) / 60);
         return m < 1 ? tr("just now", "刚刚") : m < 60 ? tr(`${m} min ago`, `${m} 分钟前`)
@@ -917,18 +949,22 @@
         const actions = el("div", "act-actions");
         main.append(title, sub, now);
         card.append(dot, main, side, actions);
-        const go = () => openSession(s.id);
-        card.addEventListener("click", (event) => { if (!event.target.closest("button")) go(); });
+        card.addEventListener("click", (event) => { if (!event.target.closest("button")) go(s.id); });
         card.addEventListener("keydown", (event) => {
-          if (event.key === "Enter" && event.target === card) { event.preventDefault(); go(); }
+          if ((event.key === "Enter" || event.key === " ") && event.target === card) {
+            event.preventDefault(); go(s.id);
+          }
         });
         return card;
       };
       const fill = (card, s) => {
         const [dot, main, side, actions] = card.children;
         const [title, sub, now] = main.children;
-        const kind = s.busy ? "working" : failed(s) ? "failed" : unread(s) ? "unread" : "idle";
-        if (card.dataset.kind !== kind) {
+        const kind = s.busy ? "working" : taskCompleted(s.id) ? "completed"
+          : failed(s) ? "failed" : unread(s) ? "unread" : "idle";
+        const actionKind = `${kind}:${filter}`;
+        if (card.dataset.actionKind !== actionKind) {
+          card.dataset.actionKind = actionKind;
           card.dataset.kind = kind;
           dot.className = `act-dot ${kind}`;
           if (kind === "working") dot.style.animationDelay = `-${(Date.now() % 5200) / 1000}s`;
@@ -946,6 +982,14 @@
               await api(`/api/sessions/${s.id}/interrupt`, {});
             }));
             actions.append(stop);
+          } else if (["open", "completed", "all"].includes(filter)) {
+            const done = el("button", "icon act-complete");
+            done.type = "button";
+            done.title = taskCompleted(s.id) ? tr("Reopen task", "重新打开任务") : tr("Mark complete", "标为完成");
+            done.setAttribute("aria-label", done.title);
+            done.append(icon(taskCompleted(s.id) ? "rewind" : "checkCircle"));
+            done.addEventListener("click", () => complete(items.find((item) => item.id === s.id) || s));
+            actions.append(done);
           } else if (kind !== "idle") {
             const done = el("button", "icon act-review");
             done.type = "button";
@@ -975,13 +1019,20 @@
         } else {
           now.className = "act-now" + (failed(s) ? " bad" : "");
           now.title = s.summary || "";
-          now.textContent = failed(s) && s.summary ? `${statusText(s)}: ${s.summary}` : statusText(s);
+          now.textContent = taskCompleted(s.id) ? tr("Completed by you", "你已确认完成")
+            : failed(s) && s.summary ? `${statusText(s)}: ${s.summary}`
+              : s.status === "replied" ? tr("Reply ready · still open", "回复已就绪 · 任务未完成") : statusText(s);
           side.replaceChildren(el("span", "act-ago", ago(s.updated)));
         }
       };
-      const empty = () => panelEmpty("activity", { running: tr("Nothing running", "没有运行中的会话"),
+      const empty = () => panelEmpty("activity", { open: tr("No open tasks", "没有未完成任务"),
+        completed: tr("No completed tasks", "没有已完成任务"), running: tr("Nothing running", "没有运行中的会话"),
         failed: tr("Nothing failed", "没有失败的会话"), unread: tr("All caught up", "都看过了"),
         all: tr("No conversations", "没有会话") }[filter], {
+        open: tr("Mark complete when you are finished; you can reopen tasks from Completed.",
+          "完成后标为完成；你可以从已完成中重新打开任务。"),
+        completed: tr("Tasks you explicitly finish appear here. Their conversations are kept.",
+          "你明确完成的任务显示在这里；对话记录会保留。"),
         running: tr("Conversations that are working appear here, with what they are doing.",
           "正在运行的会话会显示在这里，以及它们此刻在做什么。"),
         all: "" }[filter] ?? tr("Reviewed ones leave this list; All still has them.",
@@ -1003,10 +1054,7 @@
         const data = await request("tasks");
         if (!active(body)) return;
         items = data.items;
-        // opened with nothing running, it shows what finished since it was looked at: what its badge counted
-        if (first && !items.some((s) => s.busy) && items.some(unread)) filter = "unread";
-        first = false;
-        const shown = items.filter(tests[filter]);
+        const shown = visible();
         const ids = new Set(shown.map((s) => s.id));
         for (const [id, card] of cards) if (!ids.has(id)) { leave(card); cards.delete(id); }
         let at = null;                                  // in the order of the list, new ones in their place
@@ -1018,11 +1066,13 @@
           if (next !== card) list.insertBefore(card, next);
           at = card;
         }
+        selectCard();
         drawTabs();
         drawEmpty();
       };
-      for (const [key, en, zh] of [["running", "Running", "运行中"], ["failed", "Failed", "失败"],
-        ["unread", "Needs review", "待查看"], ["all", "All", "全部"]]) {
+      for (const [key, en, zh] of [["open", "Open", "未完成"], ["completed", "Completed", "已完成"],
+        ["running", "Running", "运行中"], ["failed", "Failed", "失败"],
+        ["unread", "Needs review", "待查看"], ["all", "All history", "全部历史"]]) {
         const tab = el("button", "btn", tr(en, zh));
         tab.type = "button";
         tab.dataset.filter = key;
@@ -1038,11 +1088,33 @@
         tabs.append(tab);
       }
       all.addEventListener("click", () => review(items.filter(tests[filter]).map((s) => s.id)));
+      const navigate = (event) => {
+        if (!active(body) || event.defaultPrevented || event.isComposing || dialog.open
+          || event.shiftKey || event.altKey || event.metaKey || !["ArrowUp", "ArrowDown"].includes(event.key)
+          || event.target.closest?.("input, textarea, select, [contenteditable], .termdock")) return;
+        if (!event.ctrlKey && !event.target.matches?.(".act-card")) return;
+        const shown = visible(), id = navigating || view.session;
+        const at = shown.findIndex((s) => s.id === id);
+        const next = at < 0 ? 0 : at + (event.key === "ArrowDown" ? 1 : -1);
+        if (!shown.length) return;
+        event.preventDefault(); event.stopImmediatePropagation();
+        if (next >= 0 && next < shown.length) go(shown[next].id, true);
+      };
+      const selectionChanged = () => { if (active(body)) selectCard(); };
+      const completionChanged = () => { if (active(body)) load().catch(() => {}); };
+      const cleanup = () => {
+        document.removeEventListener("keydown", navigate, true);
+        window.removeEventListener("freehand-session-selected", selectionChanged);
+        window.removeEventListener("freehand-task-completion", completionChanged);
+      };
       await load();
       if (!active(body)) return;
+      document.addEventListener("keydown", navigate, true);
+      window.addEventListener("freehand-session-selected", selectionChanged);
+      window.addEventListener("freehand-task-completion", completionChanged);
       let tick = 0;
       const timer = setInterval(() => {
-        if (!active(body)) { clearInterval(timer); return; }
+        if (!active(body)) { clearInterval(timer); cleanup(); return; }
         for (const card of cards.values()) {
           const clockNode = card.querySelector(".act-clock");
           if (clockNode) clockNode.textContent = clock(Number(card.dataset.since));

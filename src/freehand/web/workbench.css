@@ -127,6 +127,7 @@
   transition: background .12s, opacity .2s, transform .2s, height .24s ease, padding .24s ease; }
 .act-card + .act-card::before { content: ""; position: absolute; top: 0; left: 38px; right: 12px; height: 1px;
   background: var(--hair); }
+.act-card.selected { background: var(--fill); box-shadow: inset 3px 0 var(--accent); }
 .act-card:hover { background: var(--hover); }
 .act-card:hover::before, .act-card:hover + .act-card::before { opacity: 0; }
 .act-card:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
@@ -140,6 +141,7 @@
   #22c3f3); background-size: 200% 200%; animation: flow 2.6s ease-in-out infinite alternate; }
 .act-dot.unread { background: var(--ok); }
 .act-dot.failed { background: var(--red); }
+.act-dot.completed { background: var(--ok); }
 .act-main { grid-area: main; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .act-title { font-size: 13.5px; font-weight: 500; line-height: 1.35; color: var(--ink); overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; }
@@ -162,10 +164,10 @@
 .act-actions:empty { display: none; }
 .act-actions .btn { font-size: 12px; padding: 3px 10px; }
 /* square with rounded corners, as the message box's stop is */
-.act-stop, .act-review { width: 26px; height: 26px; border-radius: 8px; color: var(--muted); background: var(--fill); }
+.act-stop, .act-review, .act-complete { width: 26px; height: 26px; border-radius: 8px; color: var(--muted); background: var(--fill); }
 .act-stop .i { width: 12px; height: 12px; fill: currentColor; }
-.act-review .i { width: 14px; height: 14px; }
-.act-review:hover { color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, transparent); }
+.act-review .i, .act-complete .i { width: 14px; height: 14px; }
+.act-review:hover, .act-complete:hover { color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, transparent); }
 .act-stop:hover { color: var(--red); background: color-mix(in srgb, var(--red) 12%, transparent); }
 .act-card:not(:hover, :focus-within) :is(.act-review, .act-stop:not(:disabled)) { opacity: 0; }
 .act-stop:disabled { opacity: .6; }

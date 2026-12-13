@@ -311,6 +311,9 @@ def test_activity_shows_what_runs_and_reviewing_folds_cards_away_with_undo(clien
     try:
         page.eval("freehandWorkbench.open('tasks')")
         page.wait_for("Boolean(document.querySelector('.act-card'))")
+        assert page.eval("document.querySelector('.act-tabs .on').dataset.filter") == "open"
+        page.eval("document.querySelector('.act-tabs [data-filter=running]').click()")
+        page.wait_for("document.querySelectorAll('.act-card:not(.leaving)').length === 1")
         # running: what it is doing now, and for how long
         assert page.eval("[...document.querySelectorAll('.act-card')].map(c => c.dataset.id)") == [run]
         assert page.eval("document.querySelector('.act-now.cmd code').textContent") == "npm test -- --watch=false"
@@ -328,7 +331,7 @@ def test_activity_shows_what_runs_and_reviewing_folds_cards_away_with_undo(clien
         assert not page.eval("document.querySelector('.act-now').classList.contains('cmd')")
         counts = "Object.fromEntries([...document.querySelectorAll('.act-tabs button')].map(b => " \
                  "[b.dataset.filter, b.querySelector('.count').textContent]))"
-        assert page.eval(counts) == {"running": "1", "failed": "1", "unread": "2", "all": ""}
+        assert page.eval(counts) == {"open": "3", "completed": "", "running": "1", "failed": "1", "unread": "2", "all": ""}
         # failed: reviewed, the card folds away; Undo brings it back
         page.eval("document.querySelector('.act-tabs [data-filter=failed]').click()")
         page.wait_for(f"document.querySelector('.act-card')?.dataset.id === {bad!r}")

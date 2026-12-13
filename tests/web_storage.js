@@ -46,6 +46,24 @@ function browser() {
 }
 
 const cases = {
+  async completion_dictionary() {
+    const b = browser();
+    b.put("freehand.completedTasks", { first: 123 });
+    let done = b.flush();
+    assert.deepEqual(JSON.parse(JSON.stringify(b.requests[0].body.changes)),
+      { "freehand.completedTasks": { first: 123 } });
+    b.ok(); await done;
+    b.put("freehand.completedTasks", { first: 123, second: 456 });
+    done = b.flush();
+    assert.deepEqual(JSON.parse(JSON.stringify(b.requests[1].body.changes)),
+      { "freehand.completedTasks": { second: 456 } });
+    b.ok(); await done;
+    b.put("freehand.completedTasks", { first: 0, second: 456 });
+    done = b.flush();
+    assert.deepEqual(JSON.parse(JSON.stringify(b.requests[2].body.changes)),
+      { "freehand.completedTasks": { first: 0 } });
+    b.ok(); assert.equal(await done, true);
+  },
   async unicode() {
     for (const leaving of [false, true]) {
       const b = browser();

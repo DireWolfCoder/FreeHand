@@ -385,3 +385,13 @@ def test_compaction_settings_defaults_validation_and_current_session(client):
     finally:
         controller.busy = False
     assert controller.agent.meta["model_calls"] == 0
+
+
+def test_task_completion_merges_independently_of_read_receipts():
+    workbench_state.patch({"freehand.completedTasks": {"a": 123}}, "first", 1)
+    workbench_state.patch({"freehand.completedTasks": {"b": 456}}, "second", 1)
+    workbench_state.patch({"freehand.seen": {"a": 999}}, "reader", 1)
+    assert json.loads(workbench_state.read()["freehand.completedTasks"]) == {"a": 123, "b": 456}
+    workbench_state.patch({"freehand.completedTasks": {"a": 0}}, "first", 2)
+    workbench_state.patch({"freehand.completedTasks": {"a": 123}}, "first", 1)
+    assert json.loads(workbench_state.read()["freehand.completedTasks"]) == {"a": 0, "b": 456}

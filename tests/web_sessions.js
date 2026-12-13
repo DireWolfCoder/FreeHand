@@ -14,7 +14,10 @@ function browser(render = false) {
   const classList = { add() {}, remove() {}, toggle() {} };   // the page marks what just arrived, for the motion
   const node = { focus() {}, classList };
   const context = vm.createContext({
-    view, input, console, setTimeout, clearTimeout, window: {freehandAuthHeaders: () => ({})},
+    view, input, console, setTimeout, clearTimeout,
+    CustomEvent: class { constructor(type) { this.type = type; } },
+    window: {freehandAuthHeaders: () => ({}), dispatchEvent() {}},
+    taskCompleted: () => false, setTaskCompleted() {},
     authURL: (path) => `${path}?ticket=test-ticket`, scheduleAssetTicket() {},
     localStorage: { getItem() { return null; }, setItem() {} },
     $: (id) => id === "input" ? input : node,
@@ -88,7 +91,8 @@ function browser(render = false) {
 const cases = {
   async status_order() {
     const context = vm.createContext({
-      localStorage: { getItem() { return null; }, setItem() {} },
+      localStorage: { getItem() { return null; }, setItem() {} }, recall: (_key, fallback) => fallback,
+      addEventListener() {}, window: { dispatchEvent() {} },
       view: { session: null }, document: { hidden: false },
       drafts: { draft: "unfinished", working2: "next turn", fresh: "follow up", spaces: "   " },
       draftImages: { image: [{}] }, draftFiles: { file: [{}] },

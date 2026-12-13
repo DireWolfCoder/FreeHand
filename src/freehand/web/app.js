@@ -1652,6 +1652,7 @@ function showEvent(ev) {
       if (ev.problem) notice(ev.problem);           // a model chosen mid-turn that could not be set
       break;
     case "user":
+      if (!view.replaying && taskCompleted(view.session)) setTaskCompleted(view.session, 0);
       log.querySelector(".welcome")?.remove();
       closeBlocks();
       endGroup();
@@ -2889,6 +2890,22 @@ function unmarkSeen(id, at) {
   try { localStorage.setItem("freehand.seen", JSON.stringify(seen)); } catch { /* private mode: in memory only */ }
 }
 
+// Task completion is a human decision, independent of read receipts and agent turn endings.
+const completedTasks = recall("freehand.completedTasks", {});
+const taskCompleted = (id) => Boolean(completedTasks[id]);
+function setTaskCompleted(id, value) {
+  completedTasks[id] = value || 0;
+  keep("freehand.completedTasks", completedTasks);
+  window.dispatchEvent(new CustomEvent("freehand-task-completion"));
+}
+addEventListener("storage", (event) => {
+  if (event.key !== "freehand.completedTasks") return;
+  const updated = recall("freehand.completedTasks", {});
+  for (const id of Object.keys(completedTasks)) delete completedTasks[id];
+  Object.assign(completedTasks, updated);
+  window.dispatchEvent(new CustomEvent("freehand-task-completion"));
+});
+
 // what sessionRow is about to show: a session met for the first time, or open in sight, counts as seen
 const unreadRow = (s) => !s.busy && s.id in seen && s.updated > seen[s.id] + 1
   && !(s.id === view.session && !document.hidden);
@@ -3554,7 +3571,7 @@ function clearSession(loading = false) {
 
 // carry: the session is being made for what is in the input (picking a model, sending): the text and the images
 // stay where they are, instead of the input showing the new session's empty draft
-async function openSession(id, carry = false) {
+async function openSession(id, carry = false, options = {}) {
   window.freehandSuggestions?.leave();
   const focusStart = typeof document === "undefined" ? null : document.activeElement;
   const load = stopListening();
@@ -3572,7 +3589,8 @@ async function openSession(id, carry = false) {
   view.assetTicket = String(data.asset_ticket);
   scheduleAssetTicket(id, data.asset_ticket_expires_in);
   if (view.session !== id) {
-    closeDrawer();
+    // Activity belongs to the person, not the selected conversation; leave its list and scroll intact.
+    if (!(view.drawer === "workbench" && window.freehandWorkbench?.selected() === "tasks")) closeDrawer();
     if (carry) {
       const from = draftKey();
       delete drafts[from];
@@ -3587,6 +3605,7 @@ async function openSession(id, carry = false) {
       bringDraft();
     }
   }
+  window.dispatchEvent(new CustomEvent("freehand-session-selected"));
   markSeen(id);
   keep("freehand.lastSession", id);
   if (location.hash !== `#${id}`) history.pushState(null, "", `#${id}`);    // Back goes to the one before
@@ -3595,8 +3614,8 @@ async function openSession(id, carry = false) {
   setState(data.state);
   window.freehandSuggestions?.resume();
   // Focus the loaded conversation now, not after the stream handshake: the person may navigate while it connects.
-  if (typeof document === "undefined" || document.activeElement === focusStart
-    || document.activeElement === document.body) $("input").focus();
+  if (!options.keepFocus && (typeof document === "undefined" || document.activeElement === focusStart
+    || document.activeElement === document.body)) $("input").focus();
   const project = data.state.project === undefined ? data.state.cwd : data.state.project;
   loadCommands(project);
   // a session whose folder is gone still opens: the sidebar then stays where it was
@@ -4177,6 +4196,7 @@ async function send(mode = "steer") {
     const body = { mode, text: withFiles(text, files), images: images.map(({ name, data }) => ({ name, data })) };
     const sentSession = view.session, sentState = view.state;
     const { result } = await api(at("message"), body);
+    if (taskCompleted(sentSession)) setTaskCompleted(sentSession, 0);
     if (view.session !== sentSession) return;
     if (result === "queued") {
       view.sentPics = null;
