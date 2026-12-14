@@ -27,6 +27,40 @@ def test_enter_steers_and_modified_enter_queues_without_breaking_ime_or_newlines
     page.eval("send = originalSend")
 
 
+@pytest.mark.parametrize("focused", [False, True])
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_long_dictation_keeps_latest_text_visible_after_composer_height_caps(page, focused, wrapped):
+    page.eval("input.focus()" if focused else "$('send').focus()")
+    page.eval(f"window.dictationSeparator = {json.dumps(' ' if wrapped else chr(10))}")
+    result = page.eval("""(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+      const frames = [];
+      for (let row = 1; row <= 180; row++) {
+        setter.call(input, Array.from({length: row}, (_, i) => `Dictated line ${i + 1}`).join(dictationSeparator));
+        input.dispatchEvent(new Event('input', {bubbles: true}));
+        frames.push({row, height: input.clientHeight, overflow: input.scrollHeight - input.clientHeight,
+          bottom: input.scrollHeight - input.clientHeight - input.scrollTop});
+      }
+      return {frames, value: input.value, start: input.selectionStart, end: input.selectionEnd,
+        focused: document.activeElement === input, limit: innerHeight * .4};
+    })()""")
+    assert result["frames"][-1]["overflow"] > 0, result
+    assert result["frames"][-1]["height"] <= result["limit"] + 1, result
+    assert max(frame["bottom"] for frame in result["frames"]) <= 2, result
+    assert result["start"] == result["end"] == len(result["value"])
+    assert result["focused"] is focused
+
+
+def test_composer_resize_preserves_reading_and_editing_earlier_text(page):
+    page.eval("input.value=Array.from({length:60}, (_, i) => `Earlier line ${i + 1}`).join('\\n'); "
+              "grow(); input.focus(); input.setSelectionRange(30, 40); input.scrollTop=100")
+    before = page.eval("({top:input.scrollTop,start:input.selectionStart,end:input.selectionEnd})")
+    page.eval("input.dispatchEvent(new Event('input', {bubbles:true}))")
+    after = page.eval("({top:input.scrollTop,start:input.selectionStart,end:input.selectionEnd})")
+    assert before["top"] > 0
+    assert after == before
+
+
 def test_busy_composer_explains_both_intents_and_the_transport_fallback(page):
     page.eval("setState({busy:true,steer:true,project:null}); hint()")
     assert "Enter steers" in page.eval("$('hint').textContent")

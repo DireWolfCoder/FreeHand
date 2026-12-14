@@ -3837,8 +3837,12 @@ function setInput(text, caret = text.length) {
 }
 
 function grow() {
+  const follow = input.selectionStart === input.value.length && input.selectionEnd === input.value.length;
+  const top = input.scrollTop;
   input.style.height = "auto";
   input.style.height = `${Math.min(input.scrollHeight, innerHeight * 0.4)}px`;
+  // Resizing can hide appended dictation after the height caps; keep earlier edits at their reading position.
+  input.scrollTop = follow ? input.scrollHeight : top;
   $("composer").classList.toggle("shell", input.value.startsWith("!"));
   drawSendButton();
   keepDraft();
