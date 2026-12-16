@@ -555,6 +555,36 @@ class Controller:
         self.worker.start()
         return "started"
 
+    def share(self, text: str) -> str:
+        """Share *text* with the model without starting a turn (voice "listen only"): it goes into the context,
+        is shown as shared, and no reply runs. While a turn is busy it is steered in instead, like a steered
+        message, so it still reaches the model this turn. Raises ControlError when there is nothing to sign a
+        request with."""
+        text = text.strip()
+        if not text:
+            raise ControlError("The message is empty.")
+        with self.lock:
+            if self.busy:
+                self.agent.queue_message(text)
+                self.emit({"type": "queue_changed", "state": self.state()})
+                return "queued"
+            if self.locked_elsewhere():
+                self.elsewhere = True
+                raise ControlError("The model is working on this session in another Freehand window or terminal. "
+                                   "The shared text is not stored: send it once that turn is done.")
+            problem = session.credentials_problem(self.agent.cfg)
+            if problem:
+                raise ControlError(problem)
+            try:
+                self.agent.add_user_context(text)
+            except SessionBusy:
+                self.elsewhere = True
+                raise ControlError("The model is working on this session in another Freehand window or terminal. "
+                                   "The shared text is not stored: send it once that turn is done.") from None
+            self.mine()
+        self.emit({"type": "shared", "text": clip(text)})
+        return "shared"
+
     def forget_waiting(self, text: str, mode: str, latest: bool = False) -> dict[str, Any] | None:
         """Delivery and withdrawal must not consume an identical message queued in the other mode."""
         indices = range(len(self.waiting) - 1, -1, -1) if latest else range(len(self.waiting))

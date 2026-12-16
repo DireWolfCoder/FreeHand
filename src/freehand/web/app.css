@@ -1820,3 +1820,7 @@ dialog.settings .connections-panel .connection-model-row .wb-field input { width
 .clipboard-copy {
   position: fixed; top: 0; left: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none;
 }
+
+/* Load earlier messages: a quiet bar above a long conversation that opens fast with its newest part */
+.earlier { display: flex; justify-content: center; padding: 6px 0 10px; }
+.earlier-btn { font-size: 12px; padding: 4px 12px; }

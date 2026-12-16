@@ -2028,7 +2028,11 @@ function withLinks(node, text) {
   return node;
 }
 
-function drawHistory(history, busy = false) {
+// A long conversation is replayed in chunks, yielding between them: the input is usable at once and the
+// history paints progressively instead of freezing the page until every message is rendered. An earlier
+// chunk is fetched and prepended on "Load earlier" (the server sends the newest TAIL_FIRST events first,
+// with the full count).
+function drawHistory(history, busy = false, options = {}) {
   clearTimeout(view.retryTimer);
   view.retry = null;
   view.callNodes = new Set();
@@ -2044,20 +2048,94 @@ function drawHistory(history, busy = false) {
   setWorking(false);
   log.replaceChildren();
   if (!history.length) { log.append(welcome()); toBottom(); return; }
+  removeEarlier();
+  const total = options.total;
+  if (total > history.length) view.earlier = { total, loaded: history.length };
+  else view.earlier = null;
   const last = history[history.length - 1];
   const running = busy && last.type === "tool" && !last.done;     // opened mid-turn: this command is still going
+  const events = running ? history.slice(0, -1) : history;
   view.replaying = true;
-  for (const ev of running ? history.slice(0, -1) : history) show(ev);
-  closeBlocks();
-  if (running) view.tool = addTool(last.name, last.args);
-  if (!busy) { endGroup(); foldTurn(); }
-  view.replaying = false;
-  if (busy) { ensureLive(); foldLive(); }             // opened while the model works
-  if (busy) view.clock = Date.now();
-  toBottom();
-  log.classList.add("arriving");
-  clearTimeout(view.arriving);
-  view.arriving = setTimeout(() => log.classList.remove("arriving"), 260);
+  view.replayQueue = events;
+  view.replayBusy = busy;
+  view.replayLast = running ? last : null;
+  replayChunk();
+}
+
+function replayChunk() {
+  const queue = view.replayQueue;
+  if (!queue) return;
+  const slice = queue.splice(0, 60);
+  for (const ev of slice) show(ev);
+  if (queue.length) {
+    requestAnimationFrame(replayChunk);            // let the input and clicks through between chunks
+  } else {
+    const busy = view.replayBusy, last = view.replayLast;
+    view.replayQueue = null; view.replayBusy = false; view.replayLast = null;
+    closeBlocks();
+    if (last) view.tool = addTool(last.name, last.args);
+    if (!busy) { endGroup(); foldTurn(); }
+    view.replaying = false;
+    if (busy) { ensureLive(); foldLive(); view.clock = Date.now(); }   // opened while the model works
+    toBottom();
+    log.classList.add("arriving");
+    clearTimeout(view.arriving);
+    view.arriving = setTimeout(() => log.classList.remove("arriving"), 260);
+    drawEarlier();
+  }
+}
+
+// "Load earlier" above the conversation: fetch a bigger tail from the server and prepend what is new.
+let earlierLoading = false;
+function removeEarlier() {
+  view.earlier = null;
+  earlierLoading = false;
+  log.querySelector(".earlier")?.remove();
+}
+function drawEarlier() {
+  log.querySelector(".earlier")?.remove();
+  if (!view.earlier || !view.session) return;
+  const bar = el("div", "earlier");
+  const btn = el("button", "btn earlier-btn", `Load earlier messages (${view.earlier.loaded} of ${view.earlier.total})`);
+  btn.type = "button";
+  btn.disabled = earlierLoading;
+  btn.addEventListener("click", () => void loadEarlier());
+  bar.append(btn);
+  log.prepend(bar);
+}
+async function loadEarlier() {
+  if (earlierLoading || !view.earlier || !view.session) return;
+  const id = view.session, want = Math.min(view.earlier.total, view.earlier.loaded + TAIL_CHUNK);
+  earlierLoading = true;
+  drawEarlier();
+  try {
+    const data = await api(`/api/sessions/${id}?tail=${want}`);
+    if (view.session !== id || !view.earlier) return;
+    const events = data.history, total = data.history_total || events.length;
+    const fresh = events.slice(0, events.length - view.earlier.loaded);
+    view.earlier = total > events.length ? { total, loaded: events.length } : null;
+    if (!fresh.length) { drawEarlier(); return; }
+    // prepend without replaying the whole log: render the new events into a fragment, in order
+    const reading = readingPosition();
+    view.replaying = true;
+    const anchor = log.querySelector(".earlier")?.nextSibling || log.firstChild;
+    const nodes = [];
+    for (const ev of fresh) {
+      const before = log.childElementCount;
+      show(ev);
+      for (let i = before; i < log.childElementCount; i++) nodes.push(log.children[i]);
+    }
+    closeBlocks();
+    view.replaying = false;
+    for (const node of nodes) anchor ? log.insertBefore(node, anchor) : log.append(node);
+    drawEarlier();
+    restoreReading(reading);
+  } catch (err) {
+    if (view.session === id) notice(err.message);
+  } finally {
+    earlierLoading = false;
+    if (view.session === id) drawEarlier();
+  }
 }
 
 // Toolbars and images have state of their own: keep focus, loaded pixels and pending requests as tokens arrive.
@@ -3622,6 +3700,10 @@ function clearSession(loading = false) {
 
 // carry: the session is being made for what is in the input (picking a model, sending): the text and the images
 // stay where they are, instead of the input showing the new session's empty draft
+// How much of a conversation opens at once, and how much more each "Load earlier" brings: the server's
+// ?tail=N sends the newest N events plus the full count, so a long history does not block the input.
+const TAIL_FIRST = 120, TAIL_CHUNK = 240;
+
 async function openSession(id, carry = false, options = {}) {
   window.freehandSuggestions?.leave();
   const focusStart = typeof document === "undefined" ? null : document.activeElement;
@@ -3629,7 +3711,7 @@ async function openSession(id, carry = false, options = {}) {
   const current = () => load === sessionLoad;
   let data;
   try {
-    data = await api(`/api/sessions/${id}`);
+    data = await api(`/api/sessions/${id}?tail=${TAIL_FIRST}`);
   } catch (err) {
     if (!current()) return false;
     window.freehandSuggestions?.resume();
@@ -3661,7 +3743,7 @@ async function openSession(id, carry = false, options = {}) {
   keep("freehand.lastSession", id);
   if (location.hash !== `#${id}`) history.pushState(null, "", `#${id}`);    // Back goes to the one before
   setState(null);
-  drawHistory(data.history, atWork(data.state));
+  drawHistory(data.history, atWork(data.state), { total: data.history_total });
   setState(data.state);
   window.freehandSuggestions?.resume();
   // Focus the loaded conversation now, not after the stream handshake: the person may navigate while it connects.

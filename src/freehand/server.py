@@ -977,7 +977,13 @@ class Handler(BaseHTTPRequestHandler):
                                  for t in tools]})
         elif len(parts) == 3 and parts[:2] == ["api", "sessions"]:
             c = hub.controller(parts[2])
-            self.json({"state": c.state(), "history": history(c.dir),
+            # ?tail=N sends only the newest N events, with the full count: a long conversation opens fast and
+            # the rest loads when the page asks for it again with a larger tail.
+            raw_tail = str(query.get("tail") or "")
+            tail = int(raw_tail) if raw_tail.isdigit() else 0
+            events = history(c.dir)
+            self.json({"state": c.state(), "history": events[-tail:] if tail > 0 else events,
+                       "history_total": len(events),
                        "asset_ticket": hub.issue_ticket(f"/api/sessions/{parts[2]}/"),
                        "asset_ticket_expires_in": TICKET_TTL_S})
         elif len(parts) == 5 and parts[:2] == ["api", "sessions"] and parts[3] in ("images", "queued-images"):
@@ -1226,6 +1232,9 @@ class Handler(BaseHTTPRequestHandler):
                     raise ApiError(400, "Message mode must be steer or queue.")
                 return {"result": c.send(hub.expand(c, str(data.get("text") or "")),
                                          images[:IMAGES_MAX], mode=mode)}
+            if action == "context":
+                # shared without a turn (voice "listen only"): in the context, shown as shared, no reply run
+                return {"result": c.share(hub.expand(c, str(data.get("text") or "")))}
             if action == "shell":
                 return c.shell(str(data.get("command") or ""), share=data.get("share") is not False)
             if action == "revert-files":

@@ -1358,3 +1358,52 @@ def test_identical_followups_deliver_with_their_own_ids_and_empty_the_queue(proj
     assert [e["queue_id"] for e in seen if e["type"] == "user"] == ids
     assert c.state()["queued_messages"] == []
     assert not c.queued and not c.deferred
+
+
+def test_history_tail_returns_newest_events_with_total(tmp_path, client):
+    srv = FakeResponses([[say("one")], [say("two")], [say("three")], [say("four")]])
+    try:
+        session.save_setting("api_base", srv.url)
+        session.set_trust(tmp_path, True)
+        status, made = client.request("/api/sessions", {})
+        assert status == 200
+        sid = made["id"]
+        for text in ("first", "second", "third", "fourth"):
+            assert client.request(f"/api/sessions/{sid}/message", {"text": text}) == (200, {"result": "started"})
+            wait_until(lambda: not client.request(f"/api/sessions/{sid}")[1]["state"]["busy"], what="the turn to end")
+        status, full = client.request(f"/api/sessions/{sid}")
+        assert status == 200 and full["history_total"] == len(full["history"]) > 0
+        status, tailed = client.request(f"/api/sessions/{sid}?tail=2")
+        assert status == 200
+        assert tailed["history_total"] == full["history_total"]
+        assert tailed["history"] == full["history"][-2:]
+        status, one = client.request(f"/api/sessions/{sid}?tail=1")
+        assert one["history"] == full["history"][-1:]
+        # a tail larger than the history sends everything, like no tail
+        status, big = client.request(f"/api/sessions/{sid}?tail=100000")
+        assert big["history"] == full["history"]
+    finally:
+        srv.close()
+
+
+def test_context_action_shares_without_running_a_turn(tmp_path, client):
+    srv = FakeResponses([[say("hello")]])
+    try:
+        session.save_setting("api_base", srv.url)
+        session.set_trust(tmp_path, True)
+        status, made = client.request("/api/sessions", {})
+        sid, seen = made["id"], []
+        client.events(sid, seen)
+        assert client.request(f"/api/sessions/{sid}/message", {"text": "hi"}) == (200, {"result": "started"})
+        wait_until(lambda: any(e["type"] == "idle" for e in seen), what="the turn to end")
+        assert client.request(f"/api/sessions/{sid}/context", {"text": "just listening"}) == (200, {"result": "shared"})
+        # shared shows in the history as a shared note, and no new model call ran for it
+        status, data = client.request(f"/api/sessions/{sid}")
+        assert data["history"][-1] == {"type": "shared", "text": "just listening"}
+        assert data["state"]["busy"] is False and data["state"]["model_calls"] == 1
+        assert not any(e["type"] == "user" and e.get("text") == "just listening" for e in data["history"])
+        # an empty share is refused
+        status, err = client.request(f"/api/sessions/{sid}/context", {"text": "   "})
+        assert status == 409
+    finally:
+        srv.close()
