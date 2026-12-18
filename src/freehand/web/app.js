@@ -1332,6 +1332,10 @@ function userNode(ev) {
 // Keep the session with the click: opening a menu or waiting for the OS must not follow a later session switch.
 async function fileAction(sid, path, action) {
   try {
+    if (action === "reveal" && desktop?.pilotRevealFile) {
+      await desktop.pilotRevealFile(sid, path);
+      return;
+    }
     await api(`/api/sessions/${sid}/file-action`, { path, action,
       ...(action === "editor" ? { editor: recall("freehand.editor", "code") } : {}) });
   }

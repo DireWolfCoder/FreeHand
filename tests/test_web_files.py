@@ -390,6 +390,36 @@ def test_file_links_in_saved_and_streaming_replies(chrome_page, tmp_path, launch
         httpd.server_close()
 
 
+def test_preview_show_in_folder_uses_windows_pilot_bridge(chrome_page, tmp_path, launches, monkeypatch):
+    monkeypatch.setattr(server, "sys", SimpleNamespace(platform="linux"))
+    httpd, hub = server.make_server(tmp_path, 0)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        c = hub.create(None)
+        (c.cwd / "report notes.txt").write_text("Test report")
+        chrome_page.call("Page.addScriptToEvaluateOnNewDocument", {"source": """
+            window.freehandDesktop = {platform: 'win32',
+              pilotRevealFile: async (sid, file) => { window.revealed = [sid, file]; }};
+        """})
+        chrome_page.navigate(server.address(httpd, hub))
+        chrome_page.wait_for("Boolean(view.overview)")
+        chrome_page.eval(f"openSession({c.dir.name!r})")
+        chrome_page.wait_for("view.stream?.readyState === EventSource.OPEN")
+        chrome_page.eval(f"previewFile({c.dir.name!r}, 'report notes.txt')")
+        chrome_page.wait_for("document.querySelector('#drawer')?.textContent.includes('Test report')")
+        chrome_page.wait_for("Boolean(document.querySelector('.preview-tools button[title=\"File actions\"]'))")
+        chrome_page.eval("document.querySelector('.preview-tools button[title=\"File actions\"]').click()")
+        chrome_page.wait_for("Boolean(document.querySelector('.pop'))")
+        assert not chrome_page.eval("window.revealed")
+        chrome_page.eval("[...document.querySelectorAll('.pop button')].find(b => b.textContent === 'Show in folder')"
+                         ".click()")
+        assert chrome_page.wait_for("window.revealed") == [c.dir.name, "report notes.txt"]
+        assert not launches
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
 def test_a_site_icon_that_fails_becomes_the_globe_and_stays_one(chrome_page, tmp_path):
     httpd, hub = server.make_server(tmp_path, 0)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
