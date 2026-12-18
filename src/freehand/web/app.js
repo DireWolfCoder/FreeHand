@@ -1748,7 +1748,7 @@ function show(ev) {
   showEvent(ev);
   // The personal desktop voice adapter reads live replies only; replayed history is never spoken.
   if (!view.replaying) desktop?.pilotChatEvent?.({
-    type: ev.type, text: ev.text, delta: ev.delta, status: ev.status, session: view.session,
+    type: ev.type, text: ev.text, delta: ev.delta, status: ev.status, queued: ev.queued, session: view.session,
   });
   const busy = atWork(view.state);
   if ((ev.type === "user" || ev.type === "model_call") && (busy || ev.type === "model_call")) ensureLive();
@@ -3988,6 +3988,25 @@ async function ensureSession() {
   }
   return true;
 }
+
+// The native pilot preload is isolated from this page and cannot use its auth headers. Keep the credentials,
+// current conversation check, and normal message API in this world. The bridge carries only voice text and results.
+desktop?.pilotHandleVoice?.(async ({ action, session, text }) => {
+  if (action === "prepare") {
+    if (view.sending || !(await ensureSession())) return null;
+    return { session: view.session, busy: atWork(view.state) };
+  }
+  if (!session || session !== view.session || location.hash !== `#${session}`) {
+    throw new Error("The conversation changed.");
+  }
+  if (view.sending || atWork(view.state)) throw new Error("This conversation is already working.");
+  if (!["message", "context"].includes(action) || typeof text !== "string" || !text.trim() || text.length > 30000) {
+    throw new Error("The voice transcript is not a valid message.");
+  }
+  const { result } = await api(at(action), action === "message" ? { mode: "queue", text } : { text });
+  if (action === "message" && taskCompleted(session)) setTaskCompleted(session, 0);
+  return result;
+});
 
 // ---- the composer -------------------------------------------------------------------------------------------------
 const input = $("input");
