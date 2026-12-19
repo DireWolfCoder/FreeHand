@@ -126,8 +126,9 @@ def test_tabs_keep_pdf_mounted_scroll_refresh_and_keyboard(preview, launches):
     page.eval("document.querySelectorAll('.tab-name')[1].click()")
     assert page.eval('activeFile.panel.scrollTop') == 320
     (cwd / 'notes.md').write_text('# Updated notes\n\n' + 'Changed on disk.\n\n' * 100)
-    page.eval("document.querySelector('.preview-toolbar [aria-label=Refresh]').click()")
+    page.eval("showEvent({type:'changes', files:[{path:'notes.md', added:1, deleted:1}]})")
     page.wait_for("document.querySelector('.file-preview:not([hidden]) h1')?.textContent === 'Updated notes'")
+    assert page.eval("document.querySelector('.preview-toolbar [aria-label=Refresh]') === null")
     assert page.eval('activeFile.panel.scrollTop') == 320
     assert page.eval("document.querySelectorAll('.file-preview').length") == 2
     assert page.eval('pdfFrame.isConnected && pdfFrame.contentWindow === pdfWindow')

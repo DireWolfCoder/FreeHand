@@ -296,7 +296,7 @@ def test_html_source_refresh_tabs_browser_actions_and_mobile(review, launches):
     click(page, selector)
     assert page.eval('activeFile.panel.querySelector("iframe") === originalFrame')
     (folder / 'assets' / 'data.json').write_text('{"ready":false}')
-    click(page, '.preview-tools [aria-label="Refresh"]')
+    page.eval("showEvent({type:'changes', files:[{path:'review/index.html', added:1, deleted:1}]})")
     page.wait_for('previewChecks.length === 3')
     assert page.eval('previewChecks[2].ready') is False
     for entry in ('toolbar', 'link', 'tab', 'more'):
@@ -339,4 +339,80 @@ def test_html_source_refresh_tabs_browser_actions_and_mobile(review, launches):
         image = page.call('Page.captureScreenshot', {'format': 'png'})
         (Path(os.environ['FREEHAND_UI_SCREENSHOTS']) / '19-html-external-browser.png').write_bytes(
             base64.b64decode(image['data']))
+    assert not page.exceptions
+
+
+def test_empty_file_native_actions_and_automatic_source_refresh(chrome_page, client, launches):
+    sid = client.request('/api/sessions', {})[1]['id']
+    folder = client.hub.cwd
+    empty = folder / 'empty.txt'
+    other = folder / 'other.md'
+    empty.write_bytes(b'')
+    other.write_text('# Other\n')
+    chrome_page.call('Page.addScriptToEvaluateOnNewDocument', {'source': """
+      window.freehandDesktop = {platform:'win32', pilotOpenFile:async (...args) => { window.openedFile = args; }};
+    """})
+    page = chrome_page
+    page.navigate(server.address(client.httpd, client.hub))
+    page.eval(f'openSession({json.dumps(sid)})')
+    page.wait_for('Boolean(view.session)')
+    page.eval(f"previewFile({json.dumps(sid)}, 'empty.txt')")
+    page.wait_for("activeFile?.data?.text === '' && !activeFile.loading")
+    assert page.eval("document.querySelector('.file-preview:not([hidden])').textContent.includes('0 B')")
+    page.eval("fileAction(view.session, 'empty.txt', 'editor')")
+    page.wait_for("window.openedFile?.[2] === 'editor'")
+    assert page.eval('openedFile') == [sid, 'empty.txt', 'editor', 'code']
+    page.eval("fileAction(view.session, 'empty.txt', 'open')")
+    page.wait_for("window.openedFile?.[2] === 'open'")
+    assert page.eval('openedFile') == [sid, 'empty.txt', 'open', None]
+    assert not launches
+
+    # A version poll, not the end-of-turn changes event, picks up an edit while the agent is still working.
+    page.eval("view.state = {...view.state, busy:true}; window.versionReads = 0; window.realApi = api; "
+              "api = (path, body) => { if (path.includes('/file-info?')) versionReads++; return realApi(path, body); }")
+    empty.write_text('first version')
+    page.wait_for("document.querySelector('.file-preview:not([hidden]) code')?.textContent === 'first version'", timeout=5)
+    assert page.eval('versionReads') >= 1
+    reads = page.eval('versionReads')
+    page.eval('checkFileVersion()')
+    page.wait_for(f'versionReads > {reads}')
+    assert page.eval("document.querySelector('.file-preview:not([hidden]) code').textContent") == 'first version'
+
+    page.eval(f"previewFile({json.dumps(sid)}, 'other.md')")
+    page.wait_for("activeFile?.path === 'other.md' && !activeFile.loading")
+    page.eval("window.otherPanel = activeFile.panel; window.otherConnected = otherPanel.isConnected")
+    empty.write_text('second version')
+    page.eval("showEvent({type:'changes', files:[{path:'empty.txt', added:1, deleted:1}]})")
+    assert page.eval("fileTabs.find(t => t.path === 'empty.txt').stale") is True
+    assert page.eval("otherPanel.isConnected && otherPanel === window.otherPanel && window.otherConnected") is True
+    page.eval(f"previewFile({json.dumps(sid)}, 'empty.txt')")
+    page.wait_for("document.querySelector('.file-preview:not([hidden]) code')?.textContent === 'second version'")
+    assert page.eval("fileTabs.find(t => t.path === 'empty.txt').source") is False
+    assert page.eval("document.querySelector('.preview-toolbar [aria-label=Refresh]') === null")
+    assert not page.exceptions
+
+
+def test_visible_preview_refresh_preserves_source_mode_and_scroll(chrome_page, client):
+    sid = client.request('/api/sessions', {})[1]['id']
+    path = client.hub.cwd / 'notes.md'
+    path.write_text('# First\n\n' + 'line\n' * 200)
+    page = chrome_page
+    page.navigate(server.address(client.httpd, client.hub))
+    page.eval(f'openSession({json.dumps(sid)})')
+    page.wait_for('Boolean(view.session)')
+    page.eval(f"previewFile({json.dumps(sid)}, 'notes.md')")
+    page.wait_for("Boolean(document.querySelector('.preview-markdown'))")
+    page.eval("document.querySelector('.preview-mode').click()")
+    page.wait_for("Boolean(document.querySelector('.preview-source'))")
+    page.eval('activeFile.panel.scrollTop = 240')
+    path.write_text('# Second\n\n' + 'changed\n' * 200)
+    page.wait_for("document.querySelector('.file-preview:not([hidden]) code')?.textContent.includes('# Second')", timeout=5)
+    assert page.eval('activeFile.source') is True
+    assert page.eval('activeFile.panel.scrollTop') == 240
+    page.eval('closeDrawer()')
+    assert page.eval('fileVersionTimer') == 0
+    page.eval(f"previewFile({json.dumps(sid)}, 'notes.md')")
+    page.wait_for("view.drawer === 'files' && fileVersionTimer !== 0")
+    path.write_text('# Third\n')
+    page.wait_for("document.querySelector('.file-preview:not([hidden])')?.textContent.includes('# Third')", timeout=5)
     assert not page.exceptions
