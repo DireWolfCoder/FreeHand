@@ -98,10 +98,18 @@ DOWNLOAD_MAX = 100_000_000
 TEXT_PREVIEW_MAX = 2_000_000
 
 
+def file_roots(c: Controller) -> set[Path]:
+    """The default boundary plus only the canonical folders this session's person explicitly granted."""
+    workdir = Path(c.agent.cfg.get("workdir") or c.cwd).expanduser().resolve()
+    roots = {workdir, c.dir.resolve(), Path(tempfile.gettempdir()).resolve(), Path("/tmp").resolve()}
+    roots.update(Path(raw) for raw in session.saved_file_roots(c.dir))
+    return roots
+
+
 def linked_file(c: Controller, raw: str) -> Path:
     """Use the session's actual cwd (also for No project), never the server's launch directory.
 
-    Resolve symlinks before checking the same roots and registered Git worktrees used for reply images.
+    Resolve symlinks before checking the default roots, registered Git worktrees and explicit folder grants.
     A link in a reply is not permission to read or open unrelated files elsewhere on the machine.
     """
     if not isinstance(raw, str) or not raw or any(ord(ch) < 32 for ch in raw):
@@ -123,14 +131,14 @@ def linked_file(c: Controller, raw: str) -> Path:
     if raw.startswith(("//", "\\")) or any(ord(ch) < 32 for ch in raw):
         raise ApiError(400, "That is not a local file path.")
     workdir = Path(c.agent.cfg.get("workdir") or c.cwd).expanduser().resolve()
-    roots = {workdir, c.dir.resolve(), Path(tempfile.gettempdir()).resolve(), Path("/tmp").resolve()}
+    roots = file_roots(c)
     try:
         path = Path(raw).expanduser()
         path = (path if path.is_absolute() else workdir / path).resolve()
         if (not any(path == r or r in path.parents for r in roots)
                 and not workbench.in_related_worktree(workdir, path)):
             raise ApiError(404, "This file is outside the session's working directory, its Git worktrees, "
-                           "and the session or temporary directories.")
+                           "the session or temporary directories, or its explicitly allowed folders.")
         if not path.is_file():
             raise ApiError(404, "This file no longer exists, or is not a regular file.")
         return path
@@ -391,6 +399,40 @@ class Hub:
                 "branch": (s.get("worktree") or {}).get("branch") or "",
                 "calls": s.get("turns", 0), "busy": bool(c and (c.busy or c.elsewhere)),
                 "pinned": bool(s.get("pinned")), "archived": bool(s.get("archived"))}
+
+    def file_access(self, c: Controller, raw: Any, remove: bool = False) -> dict[str, Any]:
+        """Add or remove one explicit folder grant, an action of the person rather than the model."""
+        if not isinstance(raw, str) or not raw.strip() or any(ord(ch) < 32 for ch in raw):
+            raise ApiError(400, "Choose a folder to allow.")
+        try:
+            path = Path(raw).expanduser()
+            if not path.is_absolute():
+                raise ApiError(400, "Choose an absolute folder path.")
+            if remove:
+                # Keep the saved spelling revocable even if the folder was since replaced by a symlink.
+                root = path.absolute()
+            else:
+                root = path.resolve()
+                if not root.is_dir():
+                    raise ApiError(400, "Choose an existing folder.")
+        except (OSError, ValueError, RuntimeError):
+            raise ApiError(400, "That folder could not be read.") from None
+        with c.lock:
+            metadata = c.dir / "session.json"
+            data = json.loads(metadata.read_text(encoding="utf-8"))
+            roots = session.file_roots(data)
+            if remove:
+                roots = [saved for saved in roots if saved != str(root)]
+            elif str(root) not in roots:
+                roots.append(str(root))
+            if roots:
+                data["file_roots"] = roots
+            else:
+                data.pop("file_roots", None)
+            session._atomic_write_json(metadata, data)
+        state = c.state()
+        c.emit({"type": "file_access", "state": state})
+        return state
 
     def flag(self, sid: str, name: str, on: bool) -> None:
         """Pin a session to the top of its project, or archive it out of the list (search still finds it). Kept in
@@ -1018,7 +1060,7 @@ class Handler(BaseHTTPRequestHandler):
             elif parts[3] == "file-preview":
                 info = file_preview(path)
                 if info["kind"] == "html":
-                    info["preview_url"] = hub.html_previews.url(path)
+                    info["preview_url"] = hub.html_previews.url(path, hub.controller(parts[2]).file_allowed)
                 self.json(info)
             else:
                 try:
@@ -1220,10 +1262,13 @@ class Handler(BaseHTTPRequestHandler):
             return hub.settings(hub.location(data))
         if len(parts) == 4 and parts[:2] == ["api", "sessions"]:
             c, action = hub.controller(parts[2]), parts[3]
+            if action == "file-access":
+                return {"state": hub.file_access(c, data.get("path"), data.get("remove") is True)}
             if action == "file-action":
                 path = linked_file(c, data.get("path", ""))
                 action = str(data.get("action", ""))
-                url = hub.html_previews.url(path) if action == "browser" and path.suffix.lower() in HTML_FILES else ""
+                url = (hub.html_previews.url(path, c.file_allowed)
+                       if action == "browser" and path.suffix.lower() in HTML_FILES else "")
                 linked_file_action(path, action, browser_url=url, editor=str(data.get("editor", "code")))
                 return {"ok": True}
             if action == "message":

@@ -2001,6 +2001,7 @@ function showEvent(ev) {
       break;
     }
     case "flags":                                     // pinned or archived in another tab
+    case "file_access":
       setState(ev.state);
       break;
     case "interrupt":
@@ -3559,6 +3560,7 @@ const showArchived = guard(async (p) => {
 function sessionMenu(id, title, flags = {}, anchor = $("more"), extra = []) {
   return [
     ["Rename", () => renameSession(id, title)],
+    ["File access…", () => fileAccess(id)],
     ...(flags.archived ? [] : [[flags.pinned ? "Unpin" : "Pin to the top", () => flagSession(id, "pinned",
                                                                                          !flags.pinned)]]),
     [flags.archived ? "Unarchive" : "Archive", () => flagSession(id, "archived", !flags.archived)],
@@ -3571,6 +3573,69 @@ function sessionMenu(id, title, flags = {}, anchor = $("more"), extra = []) {
     ["Delete", () => deleteSession(id, title), "danger"],
   ];
 }
+
+const fileAccess = guard(async (id) => {
+  let state = id === view.session ? view.state : (await api(`/api/sessions/${id}`)).state;
+  const saved = await openDialog((box, done) => {
+    const list = el("div", "file-access-list");
+    const draw = () => {
+      list.replaceChildren(...(state.file_roots || []).map((path) => {
+        const row = el("div", "file-access-row");
+        const name = el("span", "", path);
+        name.title = path;
+        const remove = el("button", "btn", "Remove folder");
+        remove.type = "button";
+        remove.dataset.path = path;
+        remove.addEventListener("click", async () => {
+          remove.disabled = true;
+          try {
+            state = (await api(`/api/sessions/${id}/file-access`, { path, remove: true })).state;
+            if (id === view.session) setState(state);
+            draw();
+          } catch (err) { remove.disabled = false; notice(err.message); }
+        });
+        row.append(name, remove);
+        return row;
+      }));
+      if (!list.childElementCount) list.append(el("p", "empty", "No additional folders are allowed."));
+    };
+    const add = el("button", "btn", "Add folder");
+    add.type = "button";
+    add.addEventListener("click", async () => {
+      const path = desktop?.pickFolder ? await desktop.pickFolder() : await stackedDialog((prompt, done) => {
+        const form = el("form"), input = el("input");
+        input.type = "text"; input.autocomplete = "off"; input.spellcheck = false;
+        const cancel = el("button", "btn", "Cancel"), ok = el("button", "btn ink", "Add folder");
+        cancel.type = "button"; cancel.addEventListener("click", () => done(null));
+        const row = el("div", "row"); row.append(cancel, ok);
+        form.append(el("h2", "", "Add folder"), el("p", "", "Choose an existing folder on this machine, as an "
+          + "absolute path. Its files will be available to links, previews, downloads and images in this "
+          + "conversation only."), input, row);
+        form.addEventListener("submit", (event) => { event.preventDefault(); done(input.value.trim() || null); });
+        prompt.append(form);
+        setTimeout(() => input.focus());
+      });
+      if (!path) return;
+      add.disabled = true;
+      try {
+        state = (await api(`/api/sessions/${id}/file-access`, { path })).state;
+        if (id === view.session) setState(state);
+        draw();
+      } catch (err) { notice(err.message); }
+      finally { add.disabled = false; }
+    });
+    const close = el("button", "btn ink", "Done");
+    close.type = "button";
+    close.addEventListener("click", () => done(true));
+    const row = el("div", "row");
+    row.append(add, close);
+    box.append(el("h2", "", "File access"), el("p", "", "Only you can add a folder. A link written by the model "
+      + "cannot grant access. Removing a folder immediately revokes its links, previews, downloads and images."),
+    list, row);
+    draw();
+  }, "file-access");
+  if (saved && id === view.session) setState(state);
+});
 
 const flagSession = guard(async (id, name, on, undone = false) => {
   const data = await api(`/api/sessions/${id}/flag`, { name, on });

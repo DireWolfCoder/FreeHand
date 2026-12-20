@@ -765,6 +765,15 @@ dialog input[type="text"], dialog input[type="password"], dialog input[type="sea
 dialog .inline-key input { margin-top: 0; min-width: 0; }
 dialog input:focus, dialog textarea:focus { outline: none; border-color: var(--muted); box-shadow: var(--ring); }
 dialog .row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; align-items: center; }
+dialog.file-access { width: min(620px, calc(100vw - 32px)); }
+dialog.file-access .file-access-list { display: flex; flex-direction: column; gap: 8px; margin: 14px 0;
+  max-height: 40vh; overflow-y: auto; }
+dialog.file-access .file-access-row { display: flex; align-items: center; gap: 12px; padding: 8px 10px;
+  border: 1px solid var(--hair); border-radius: 8px; background: var(--side); }
+dialog.file-access .file-access-row > span { flex: 1; min-width: 0; overflow-wrap: anywhere;
+  font: 12px/1.5 var(--mono); }
+dialog.file-access .file-access-row .btn { flex: none; }
+dialog.file-access .empty { margin: 4px 0; }
 dialog .files-list { font: 12px/1.7 var(--mono); max-height: 220px; overflow: auto; margin-top: 10px;
                      background: var(--codebg); border: 1px solid var(--hair); border-radius: 8px;
                      padding: 8px 12px; }

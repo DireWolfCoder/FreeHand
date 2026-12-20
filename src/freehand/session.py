@@ -613,6 +613,26 @@ def project_path(info: dict[str, Any]) -> str | None:
     return info.get("project", info.get("cwd"))
 
 
+def file_roots(info: dict[str, Any]) -> list[str]:
+    """Canonical folder grants saved by the person; never resolve them again while reading them.
+
+    If a granted folder is later replaced by a symlink, its old canonical path must not start authorizing the target.
+    """
+    roots = info.get("file_roots")
+    if not isinstance(roots, list):
+        return []
+    return [root for root in roots if isinstance(root, str) and Path(root).is_absolute()]
+
+
+def saved_file_roots(d: Path) -> list[str]:
+    """Read only session.json on file access, without parsing the conversation's history."""
+    try:
+        data = json.loads((d / "session.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return file_roots(data) if isinstance(data, dict) else []
+
+
 def info(d: Path) -> dict[str, Any]:
     try:
         data = json.loads((d / "session.json").read_text(encoding="utf-8"))
