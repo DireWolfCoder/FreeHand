@@ -1366,18 +1366,35 @@ async function fileMenu(anchor, sid, path, extra = []) {
       "-",
       ["Download", () => { void downloadFile(sid, path, info.name); }],
       ["Copy path", () => copy(info.path, "file path copied")],
+      ...(anchor.closest(".file-link")
+        ? [["Copy link address", () => copy(path, "link address copied")]] : []),
     ]);
   } catch (err) { toast(err.message); }
 }
 
+function linkMenu(anchor, href, point = null) {
+  popMenu(anchor, [["Copy link address", () => copy(href, "link address copied")]], "", point);
+}
+
 function fileClick(event) {
+  const keyboard = event.type === "keydown"
+    && (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey));
+  if (event.type === "keydown" && !keyboard) return;
+  const web = event.target.closest("a.web-link[href]");
+  if (web && (event.type === "contextmenu" || keyboard)) {
+    event.preventDefault();
+    linkMenu(web, web.getAttribute("href"), event.type === "contextmenu" ? event : null);
+    return;
+  }
+  if (keyboard) return;
   const target = event.target.closest("[data-file], img.md-img[data-path]");
   if (!target) return;
   event.preventDefault();
   if (!view.session) { toast("Open a session to use this file."); return; }
   const sid = view.session, path = target.dataset.file || target.dataset.path;
-  if (event.type === "contextmenu" || target.classList.contains("file-more")) void fileMenu(target, sid, path);
-  else if (target.matches("img.md-img")) viewPicture({ target });
+  if (event.type === "contextmenu" || target.classList.contains("file-more")) {
+    void fileMenu(target, sid, path);
+  } else if (target.matches("img.md-img")) viewPicture({ target });
   else previewFile(sid, path);
 }
 
@@ -6596,6 +6613,7 @@ find.addEventListener("blur", () => { if (!find.value) search(false); });
 for (const node of [log, $("drawer-body")]) {
   node.addEventListener("click", fileClick);
   node.addEventListener("contextmenu", fileClick);
+  node.addEventListener("keydown", fileClick);
 }
 log.addEventListener("scroll", followScroll);
 initPanelResize();

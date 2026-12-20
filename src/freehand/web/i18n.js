@@ -48,7 +48,8 @@
     "Settings": "设置", "Account": "账户", "Defaults": "默认选项", "MCP servers": "MCP 服务",
     "Skills": "技能", "About": "关于", "Close": "关闭", "Cancel": "取消", "OK": "确定", "Save": "保存",
     "Remove": "移除", "Delete": "删除", "Replace": "替换", "Continue": "继续", "Open": "打开",
-    "Copy path": "复制路径", "Refresh": "刷新", "Copy": "复制", "Download": "下载", "Preview": "预览",
+    "Copy path": "复制路径", "Copy link address": "复制链接地址", "Refresh": "刷新", "Copy": "复制",
+    "Download": "下载", "Preview": "预览",
     "Open in app": "用应用打开", "File preview": "文件预览", "Rendered": "预览", "Source": "源码",
     "Show in Finder": "在 Finder 中显示", "Show in folder": "显示所在文件夹",
     "Show rendered HTML": "显示 HTML 渲染结果", "Show HTML source": "显示 HTML 源码",
@@ -133,7 +134,7 @@
     "Appearance": "外观",
     "Check": "检查",
     "None yet.": "暂无。",
-    "File path copied": "已复制文件路径",
+    "File path copied": "已复制文件路径", "Link address copied": "已复制链接地址",
     "This document type has no inline preview. Download it or open it with an app instead.":
       "暂不支持预览此类文件，可以下载或使用默认应用打开。",
     "This is a binary file or not UTF-8 text. Download it or open it with an app instead.":

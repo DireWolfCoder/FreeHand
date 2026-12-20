@@ -39,7 +39,7 @@ def click(page, selector):
 
 def key(page, name, modifiers=0):
     page.actions.append({"key": name, "modifiers": modifiers})
-    special = {"Tab": 9, "Enter": 13, "Escape": 27, "Home": 36, "End": 35,
+    special = {"Tab": 9, "Enter": 13, "Escape": 27, "Home": 36, "End": 35, "F10": 121,
                "ArrowLeft": 37, "ArrowUp": 38, "ArrowRight": 39, "ArrowDown": 40}
     code = special.get(name, ord(name.upper()) if len(name) == 1 else 0)
     physical = f"Key{name.upper()}" if len(name) == 1 and name.isalpha() else name
@@ -70,3 +70,16 @@ def review_screenshots(page, name):
             (folder / f"{name}-{variant}.png").write_bytes(base64.b64decode(image["data"]))
     finally:
         page.eval(f"applyTheme({json.dumps(theme)})")
+
+
+def right_click(page, selector):
+    point = page.eval("""(() => {
+      const node = document.querySelector(SELECTOR);
+      node.scrollIntoView({block: 'center', inline: 'nearest'});
+      const r = node.getBoundingClientRect();
+      return [r.left + r.width / 2, r.top + r.height / 2];
+    })()""".replace("SELECTOR", json.dumps(selector)))
+    page.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": point[0], "y": point[1]})
+    for kind in ("mousePressed", "mouseReleased"):
+        page.call("Input.dispatchMouseEvent", {"type": kind, "x": point[0], "y": point[1],
+                                               "button": "right", "clickCount": 1})
