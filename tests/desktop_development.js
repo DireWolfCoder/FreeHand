@@ -5,6 +5,7 @@ const os = require("node:os");
 const path = require("node:path");
 const vm = require("node:vm");
 const { install } = require("../desktop/development");
+const launcher = require("../desktop/launcher");
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "freehand-ui-source-"));
 
 async function check() {
@@ -80,7 +81,7 @@ async function check() {
   const context = vm.createContext({ __dirname: "/repo/desktop", path, os, app: { isPackaged: false },
     process: { env: { PATH: "/installed" }, platform: "darwin", resourcesPath: "/resources" },
     fs: { constants: { X_OK: 1 }, accessSync(file) { if (!accessible.has(file)) throw new Error("missing"); } },
-    readState: () => ({}),
+    readState: () => ({}), launcher,
   });
   vm.runInContext(main.slice(main.indexOf("function findFreehand()"), main.indexOf("const statePath =")), context);
   const cli = () => vm.runInContext("findFreehand()", context);
@@ -94,6 +95,74 @@ async function check() {
   accessible.delete("/repo/.venv/bin/freehand");
   accessible.delete("/resources/freehand/freehand");
   assert.equal(cli(), "/installed/freehand");
+
+  // Simulate win32 path semantics on Linux; no Windows executable or installer is needed for these contracts.
+  const windows = path.win32;
+  const windowsAccessible = new Set([
+    "C:\\Freehand Build\\resources\\freehand\\freehand.exe",
+    "C:\\Users\\test\\AppData\\Local\\Programs\\Freehand\\freehand.exe",
+  ]);
+  const windowsFs = { constants: { X_OK: 1 }, accessSync(file) {
+    if (!windowsAccessible.has(file)) throw new Error("missing");
+  } };
+  const base = { platform: "win32", resourcesPath: "C:\\Freehand Build\\resources",
+    checkoutRoot: "C:\\src\\FreeHand", env: { PATH: "C:\\empty" }, home: "C:\\Users\\test",
+    packaged: true, chosen: null, fsApi: windowsFs, pathApi: windows };
+  assert.equal(launcher.findExecutable(base), "C:\\Freehand Build\\resources\\freehand\\freehand.exe");
+  windowsAccessible.delete("C:\\Freehand Build\\resources\\freehand\\freehand.exe");
+  assert.equal(launcher.findExecutable({ ...base, env: { ...base.env,
+    LOCALAPPDATA: "C:\\Users\\test\\AppData\\Local" } }),
+  "C:\\Users\\test\\AppData\\Local\\Programs\\Freehand\\freehand.exe");
+  const explicitWindows = { ...base, env: { ...base.env, FREEHAND_BIN: "D:\\tools & tests\\freehand.exe" } };
+  assert.equal(launcher.findExecutable(explicitWindows), "D:\\tools & tests\\freehand.exe");
+  assert.equal(launcher.findExecutable({ ...base, env: { PATH: "C:\\empty" } }), null);
+  windowsAccessible.add("C:\\Freehand Build\\resources\\freehand\\freehand.exe");
+  assert.equal(launcher.findExecutable({ ...base, allowOverrides: false, chosen: "D:\\attacker\\freehand.exe",
+    env: { ...base.env, FREEHAND_BIN: "D:\\attacker\\freehand.exe", PATH: "D:\\attacker" } }),
+  "C:\\Freehand Build\\resources\\freehand\\freehand.exe");
+  windowsAccessible.delete("C:\\Freehand Build\\resources\\freehand\\freehand.exe");
+  assert.equal(launcher.findExecutable({ ...base, allowOverrides: false,
+    env: { ...base.env, FREEHAND_BIN: "D:\\attacker\\freehand.exe" } }), null);
+  assert.equal(launcher.bundledExecutable("C:\\resources", "darwin", windows),
+    "C:\\resources\\freehand\\freehand", "non-Windows names stay unchanged even with win32 path semantics");
+  const launch = launcher.serviceLaunch("C:\\Freehand Build & Test\\freehand.exe", "win32");
+  assert.equal(launch.file, "C:\\Freehand Build & Test\\freehand.exe");
+  assert.deepEqual(launch.args, ["web", "--background"]);
+  assert.equal(launch.windowsVerbatimArguments, true);
+  assert.deepEqual(launcher.serviceLaunch("/opt/Freehand Build/freehand", "linux"), {
+    file: "/opt/Freehand Build/freehand", args: ["web", "--background"], windowsVerbatimArguments: false,
+  });
+  assert.throws(() => launcher.serviceLaunch("bad\0exe", "win32"), /valid Freehand executable/);
+
+  // Exercise the real startServer function with a fake child process; no Electron window or model service is needed.
+  const spawned = [];
+  const { EventEmitter } = require("node:events");
+  const serviceContext = vm.createContext({
+    launcher, process: { platform: "win32" }, URL, lastFolder: () => "C:\\work folder",
+    setTimeout: () => 1, clearTimeout() {},
+    spawn(file, args, options) {
+      spawned.push({ file, args: Array.from(args), options });
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.kill = () => {};
+      queueMicrotask(() => {
+        child.stdout.emit("data", JSON.stringify({ url: "http://127.0.0.1:8123/?token=synthetic", stale: false }));
+        child.emit("exit", 0);
+      });
+      return child;
+    },
+  });
+  const startSource = main.slice(main.indexOf("function startServer(bin)"), main.indexOf("// While the app is open"));
+  vm.runInContext(startSource, serviceContext);
+  const server = await vm.runInContext('startServer("C:\\\\Freehand Build & Test\\\\freehand.exe")', serviceContext);
+  assert.equal(server.url, "http://127.0.0.1:8123/?token=synthetic");
+  assert.equal(spawned.length, 1);
+  assert.equal(spawned[0].file, "C:\\Freehand Build & Test\\freehand.exe");
+  assert.deepEqual(spawned[0].args, ["web", "--background"]);
+  assert.equal(spawned[0].options.cwd, "C:\\work folder");
+  assert.equal(spawned[0].options.windowsVerbatimArguments, true);
+  assert.deepEqual(Array.from(spawned[0].options.stdio), ["ignore", "pipe", "pipe"]);
 
   let setShortcuts, remembered;
   const shortcuts = vm.createContext({ trusted: () => true, buildMenu() {},

@@ -64,11 +64,30 @@ not enforce anything.
 - `prototype/policy.py`: standard-library strict JSON/schema validation, canonical HTTPS origin checks, exact model
   and MCP server/tool allowlist lookup, explicit private-IP gateway support, loopback callback validation, a
   process-local token broker with expiry and clearing, and manifest-limited cleanup.
+- `prototype/managed_config.py`: a **synthetic, not yet runtime-connected** effective-config resolver. Machine policy
+  is the only source of model endpoints/protocol/audience, broker auth, MCP URLs/audiences, and tool grants. It checks
+  user config, environment, CLI overrides, saved `model_config` profiles, and resumed snapshots independently;
+  unknown fields fail closed. Users can select an allowed model, retain explicitly safe preferences, and narrow MCP
+  tools, but cannot add endpoints, profiles, gateways, credentials, headers, proxies, stdio commands, or tools.
+- `prototype/broker.py`: a **synthetic, not MSAL/WAM** thread-safe in-memory adapter. It isolates grants by subject,
+  audience, and purpose; single-flights concurrent acquisition; binds sessions to grant generations; and models
+  revocation before first use, of existing sessions, and during in-flight acquisition using tombstones. It has no
+  persistence API and its grant repr hides token values. This proves adapter contracts only, not real revocation.
+- `desktop/launcher.js` and the existing `desktop/main.js`: native executable discovery now selects `freehand.exe`
+  on Windows and `freehand` elsewhere, including the PyInstaller onedir location and Windows local venv layout.
+  `startServer` directly spawns the executable with `["web", "--background"]`, without `cmd.exe`, Python, WSL, or a
+  shell wrapper. Tests simulate `path.win32` on Linux and exercise the real `startServer` with a fake child process,
+  including spaces and `&` in paths. Existing macOS/Linux names and development override behavior remain the default.
+  Setting `FREEHAND_MANAGED_POLICY` disables `FREEHAND_BIN`, saved CLI picker, development venv, and PATH fallback so
+  only the bundled executable is used; this flag is a prototype boundary, **not** a trusted policy loader or proof of
+  enforcement. `launcher.js` is included in existing package files, but no Windows target was added.
 - `examples/synthetic-policy.json`: reserved `.invalid` endpoints and all-zero synthetic identity IDs. It is not
   deployable and contains no credentials.
 - `examples/uninstall-manifest.json`: explicit prototype-owned paths only.
-- `tests/test_windows_distribution.py`: offline synthetic tests, discovered by the repository's normal pytest
-  configuration and also runnable with stdlib `unittest`.
+- `tests/test_windows_distribution.py`: 33 offline synthetic tests, discovered by the repository's normal pytest
+  configuration and also runnable with stdlib `unittest`. `tests/desktop_development.js` adds Windows discovery,
+  managed override, and real `startServer` argument tests; `tests/test_desktop_workbench.py` now checks launcher
+  behavior rather than the old source-text ordering.
 - `packaging/electron-builder.windows.prototype.yml`: an **unreferenced** Electron Builder design fragment. It is not
   merged into `desktop/package.json`; it does not produce an installer.
 - `packaging/Install-Policy-Prototype.ps1` and `Uninstall-Prototype.ps1`: inert examples that only report
@@ -85,18 +104,19 @@ parent handling on Linux. Windows junctions, ACLs, locked files, and actual NSIS
 1. **Freeze contracts:** identity owner, Bifrost owner, MCP owner, security/privacy, and endpoint owners approve the
    exact audiences, scopes, model alias/protocol, private DNS/IP and ports, MCP servers/tools, token lifetimes,
    revocation/leaver SLA, logging/retention, and test tenant/groups. Record data residency and subprocessor approval.
-2. **Native bundle spike:** on Windows x64, make PyInstaller and Electron produce matching x64 binaries; fix
-   `desktop/main.js` bundled executable lookup (`freehand.exe` under the onedir directory), shell/PATH behavior,
-   CA handling, process shutdown, and updater behavior. Run the bundled `--version`, local UI, and synthetic provider
-   tests. Do not publish this spike.
-3. **Managed configuration enforcement:** add a startup policy loader and effective-config boundary covering new and
-   resumed sessions, saved connections, environment/CLI overrides, model discovery, and MCP creation. Deny startup or
-   managed operations on missing/invalid/untrusted policy; test user modification and downgrade attempts. Keep the
-   ordinary unmanaged product behavior separate and explicit.
-4. **Identity broker:** implement WAM first, or PKCE only by approved decision. Validate issuer, tenant, audience,
-   signature/claims, expiry, subject, nonce/state, and redirect. Bind tokens to the interactive user; prevent account
-   switching mid-session. Test two users, wrong tenant/audience, expiry, refresh, sign-out, process restart, crash
-   dumps, logs, child environment, and token non-persistence. Decide refresh caching separately.
+2. **Native bundle spike:** on Windows x64, make PyInstaller and Electron produce matching x64 binaries. Linux tests
+   now cover `.exe`/onedir discovery and direct launch arguments, but a real Windows build must still verify CA
+   handling, process shutdown, updater behavior, the bundled `--version`, local UI, and synthetic provider tests. Do
+   not publish this spike or activate the inert NSIS fragment without that evidence.
+3. **Managed configuration enforcement:** connect the synthetic resolver contracts to a trusted startup policy loader
+   and effective-config boundary covering new and resumed sessions, saved connections, environment/CLI overrides,
+   model discovery, and MCP creation. Deny startup or managed operations on missing/invalid/untrusted policy; test
+   user modification and downgrade attempts. Keep the ordinary unmanaged product behavior separate and explicit.
+4. **Identity broker:** replace the synthetic acquisition callback with WAM/MSAL first, or PKCE only by approved
+   decision. Validate issuer, tenant, audience, signature/claims, expiry, subject, nonce/state, and redirect. Bind
+   tokens to the interactive user; prevent account switching mid-session. Test two users, wrong tenant/audience,
+   expiry, refresh, sign-out, process restart, crash dumps, logs, child environment, and token non-persistence.
+   Decide refresh caching separately.
 5. **Bifrost adapter:** implement only the approved protocol and alias. Prove the gateway injects upstream auth,
    strips untrusted user headers, enforces entitlement/route/residency, and never returns provider credentials. Test
    streaming, errors, stop, retry, model discovery, and denied alias/URL. No live call before route approval.
@@ -185,4 +205,6 @@ python3 -m pytest -q tests/test_windows_distribution.py tests/test_packaging.py 
 ```
 
 No real model/MCP API, Entra login, cloud read/write, installer build, push, or employee deployment is part of this
-prototype. See the North Star receipt for the exact checks run and unresolved decisions.
+prototype. The managed resolver and broker are not imported by Freehand runtime code; the managed launcher flag does
+not validate machine policy. See the North Star receipt for exact checks, known baseline test limitations, and
+unresolved decisions.

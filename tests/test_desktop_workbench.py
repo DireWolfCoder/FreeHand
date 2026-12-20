@@ -39,7 +39,11 @@ def test_packaging_includes_cli_and_signed_release_configuration():
     assert data["dependencies"]["electron-updater"]
     assert "bundle:cli" in data["scripts"]["dist"]
     source = (ROOT / "desktop" / "main.js").read_text()
-    assert source.index('"freehand", "freehand"') < source.index('const dirs =')
+    launcher = (ROOT / "desktop/launcher.js").read_text()
+    assert "launcher.js" in data["build"]["files"]
+    assert 'pathApi.join(resourcesPath, "freehand", executableName(platform))' in launcher
+    assert 'return platform === "win32" ? "freehand.exe" : "freehand"' in launcher
+    assert "launcher.findExecutable" in source and "launcher.serviceLaunch" in source
     updates = (ROOT / "desktop" / "updates.js").read_text()
     assert "updates.js" in data["build"]["files"]
     assert 'autoUpdater.autoDownload = false' in updates

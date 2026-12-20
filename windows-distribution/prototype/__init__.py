@@ -1,1 +1,1 @@
-"""Synthetic, non-deploying Windows distribution design prototype."""
+"""Synthetic, non-deploying Windows distribution design prototypes."""

@@ -2,21 +2,20 @@
 from __future__ import annotations
 
 import copy
-import importlib.util
 import json
 import os
 import sys
+import threading
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parents[1] / "windows-distribution"
-SPEC = importlib.util.spec_from_file_location("windows_distribution_policy", ROOT / "prototype" / "policy.py")
-assert SPEC and SPEC.loader
-policy = importlib.util.module_from_spec(SPEC)
-sys.modules[SPEC.name] = policy
-SPEC.loader.exec_module(policy)
+REPOSITORY = Path(__file__).resolve().parents[1]
+ROOT = REPOSITORY / "windows-distribution"
+sys.path.insert(0, str(ROOT))
+from prototype import broker as broker_module, managed_config, policy
+
 
 
 def synthetic_policy():
@@ -84,8 +83,9 @@ class PolicyValidationTests(unittest.TestCase):
         placeholder["identity"]["client_id"] = "REPLACE_WITH_CLIENT_ID"
         cases.append(placeholder)
         for candidate in cases:
-            with self.subTest(candidate=candidate), self.assertRaises(policy.PolicyError):
-                policy.validate_policy(candidate)
+            with self.subTest(candidate=candidate):
+                with self.assertRaises(policy.PolicyError):
+                    policy.validate_policy(candidate)
 
     def test_duplicate_keys_and_non_finite_json_are_rejected(self):
         with TemporaryDirectory() as directory:
@@ -109,15 +109,17 @@ class PolicyValidationTests(unittest.TestCase):
         ):
             candidate = synthetic_policy()
             candidate["identity"]["redirect_uri"] = redirect
-            with self.subTest(redirect=redirect), self.assertRaises(policy.PolicyError):
-                policy.validate_policy(candidate)
+            with self.subTest(redirect=redirect):
+                with self.assertRaises(policy.PolicyError):
+                    policy.validate_policy(candidate)
 
     def test_malformed_name_collections_raise_policy_errors(self):
         for value in ([{}], [["nested"]], [None], ["duplicate", "duplicate"]):
             candidate = synthetic_policy()
             candidate["model"]["allowed_models"] = value
-            with self.subTest(value=value), self.assertRaises(policy.PolicyError):
-                policy.validate_policy(candidate)
+            with self.subTest(value=value):
+                with self.assertRaises(policy.PolicyError):
+                    policy.validate_policy(candidate)
 
 
 class EndpointAllowlistTests(unittest.TestCase):
@@ -171,8 +173,9 @@ class EndpointAllowlistTests(unittest.TestCase):
             "https://0x7f000001",
             "https://[::ffff:127.0.0.1]",
         ):
-            with self.subTest(url=url), self.assertRaises(policy.PolicyError):
-                policy.remote_origin(url, "test endpoint")
+            with self.subTest(url=url):
+                with self.assertRaises(policy.PolicyError):
+                    policy.remote_origin(url, "test endpoint")
 
 
 class MemoryTokenTests(unittest.TestCase):
@@ -226,10 +229,254 @@ class MemoryTokenTests(unittest.TestCase):
     def test_invalid_or_already_expired_tokens_are_not_accepted(self):
         broker = policy.MemoryTokenBroker(clock=lambda: 1000)
         for expiry in (1000, 999, True, "1001"):
-            with self.subTest(expiry=expiry), self.assertRaises(policy.PolicyError):
-                broker.put("user", "audience", "access", "synthetic", expiry)
+            with self.subTest(expiry=expiry):
+                with self.assertRaises(policy.PolicyError):
+                    broker.put("user", "audience", "access", "synthetic", expiry)
         with self.assertRaises(policy.PolicyError):
             broker.put("user", "audience", "access", "", 1001)
+
+
+class EffectiveConfigTests(unittest.TestCase):
+    def setUp(self):
+        self.policy = synthetic_policy()
+
+    def resolve(self, **kwargs):
+        return managed_config.resolve_effective_config(self.policy, **kwargs)
+
+    def test_policy_wins_and_safe_preferences_and_narrowing_survive(self):
+        effective = self.resolve(
+            user_config={
+                "model": "approved-model",
+                "api_base": "https://bifrost.synthetic.invalid:443",
+                "provider": "openai-responses",
+                "auth": "entra-broker",
+                "api_key_env": None,
+                "gateway": None,
+                "reasoning_effort": "high",
+                "mcp_servers": {"help": {"tools": ["get_article"]}},
+            },
+            environment={"UNRELATED_SETTING": "synthetic"},
+            cli_overrides={"model": "approved-model"},
+            resumed_config={"model": "approved-model", "api_base": "https://bifrost.synthetic.invalid:443"},
+        )
+        self.assertEqual(effective["model"]["api_base"], "https://bifrost.synthetic.invalid:443")
+        self.assertEqual(effective["model"]["auth"], "entra-broker")
+        self.assertIsNone(effective["model"]["api_key_env"])
+        self.assertEqual(effective["mcp_servers"]["help"]["tools"], ["get_article"])
+        self.assertEqual(effective["user_preferences"], {"reasoning_effort": "high"})
+        self.assertNotIn("token_audience", effective["user_preferences"])
+
+    def test_user_environment_cli_and_resumed_session_cannot_widen_routes(self):
+        hostile = [
+            {"user_config": {"api_base": "https://attacker.invalid"}},
+            {"user_config": {"provider": "anthropic"}},
+            {"user_config": {"auth": "api_key"}},
+            {"user_config": {"api_key_env": "ATTACKER_KEY"}},
+            {"user_config": {"gateway": {"api_base": "https://attacker.invalid"}}},
+            {"user_config": {"model": "unapproved-model"}},
+            {"user_config": {"request_extra": {"headers": {"Authorization": "Bearer synthetic"}}}},
+            {"user_config": {"model_options": {"approved-model": {"api_base": "https://attacker.invalid"}}}},
+            {"user_config": {"connections": {"other": {"config": {"api_base": "https://attacker.invalid"}}}}},
+            {"user_config": {"active_connection": "other"}},
+            {"cli_overrides": {"api_base": "https://attacker.invalid"}},
+            {"cli_overrides": {"model": "unapproved-model"}},
+            {"environment": {"HTTPS_PROXY": "http://attacker.invalid:8080"}},
+            {"environment": {"FREEHAND_AUTH_BASE": "https://attacker.invalid"}},
+            {"environment": {"FREEHAND_BIN": "C:/attacker/freehand.exe"}},
+            {"environment": {"SYNTHETIC_API_KEY": "not-a-real-credential"}},
+            {"resumed_config": {"api_base": "https://attacker.invalid"}},
+            {"resumed_config": {"model": "unapproved-model"}},
+            {"resumed_config": {"gateway": {"api_base": "https://attacker.invalid"}}},
+            {"resumed_config": {"reasoning_effort": "low"}},
+            {"resumed_config": {"model_config": {"api_base": "https://attacker.invalid"}}},
+        ]
+        for kwargs in hostile:
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(policy.PolicyError):
+                    self.resolve(**kwargs)
+
+    def test_mcp_transport_credentials_servers_and_tools_cannot_be_added(self):
+        hostile_servers = [
+            {"other": {"url": "https://attacker.invalid"}},
+            {"help": {"url": "https://attacker.invalid"}},
+            {"help": {"command": "attacker", "args": []}},
+            {"help": {"headers": {"Authorization": "Bearer synthetic"}}},
+            {"help": {"env": {"TOKEN": "synthetic"}}},
+            {"help": {"token_audience": "attacker"}},
+            {"help": {"tools": ["delete_article"]}},
+            {"help": {"tools": ["get_article", "get_article"]}},
+            {"help": {"tools": [{}]}},
+        ]
+        for servers in hostile_servers:
+            for source in ("user_config", "cli_overrides", "resumed_config"):
+                with self.subTest(source=source, servers=servers):
+                    with self.assertRaises(policy.PolicyError):
+                        self.resolve(**{source: {"mcp_servers": servers}})
+
+    def test_matching_saved_profile_cannot_launder_another_hostile_source(self):
+        matching = {"model_config": {"model": "approved-model",
+                                     "api_base": "https://bifrost.synthetic.invalid:443",
+                                     "mcp_servers": {"help": {"tools": ["get_article"]}}}}
+        effective = self.resolve(user_config=matching)
+        self.assertEqual(effective["model"]["model"], "approved-model")
+        self.assertEqual(effective["mcp_servers"]["help"]["tools"], ["get_article"])
+        with self.assertRaises(policy.PolicyError):
+            self.resolve(user_config=matching, resumed_config={"api_base": "https://attacker.invalid"})
+        with self.assertRaises(policy.PolicyError):
+            self.resolve(user_config={"model_config": matching["model_config"], "mcp_servers": {}})
+
+    def test_unknown_fields_are_rejected_instead_of_ignored(self):
+        for source in ("user_config", "cli_overrides", "resumed_config"):
+            for field in ("unknown_route", "mcp_server", "proxy", "credentials", "model_config_extra"):
+                with self.subTest(source=source, field=field):
+                    with self.assertRaises(policy.PolicyError):
+                        self.resolve(**{source: {field: "synthetic"}})
+        with self.assertRaises(policy.PolicyError):
+            self.resolve(user_config={"model_config": {"unknown_nested": True}})
+
+    def test_resolver_does_not_mutate_or_share_mutable_input(self):
+        user = {"mcp_servers": {"help": {"tools": ["get_article"]}}, "compaction": {"enabled": False}}
+        before = copy.deepcopy(user)
+        effective = self.resolve(user_config=user)
+        self.assertEqual(user, before)
+        effective["mcp_servers"]["help"]["tools"].append("search_articles")
+        effective["user_preferences"]["compaction"]["enabled"] = True
+        self.assertEqual(user, before)
+        self.assertEqual(self.resolve(user_config=user)["mcp_servers"]["help"]["tools"], ["get_article"])
+
+
+class SyntheticBrokerTests(unittest.TestCase):
+    def setUp(self):
+        self.now = [1000.0]
+        self.calls = []
+
+        def acquire(subject, audience, purpose, generation):
+            self.calls.append((subject, audience, purpose, generation))
+            return {"value": f"synthetic-{subject}-{audience}-{generation}", "expires_at": self.now[0] + 60}
+
+        self.broker = broker_module.SyntheticBroker(acquire, clock=lambda: self.now[0])
+
+    def test_tokens_and_sessions_are_isolated_by_user_audience_and_purpose(self):
+        first = self.broker.token("user-a", "model", "access")
+        self.assertEqual(self.broker.token("user-a", "model", "access"), first)
+        self.assertEqual(len(self.calls), 1, "a current grant is cached only in memory")
+        other_audience = self.broker.token("user-a", "mcp", "access")
+        other_user = self.broker.token("user-b", "model", "access")
+        self.assertNotEqual(first, other_audience)
+        self.assertNotEqual(first, other_user)
+        self.broker.open_session("session-a", "user-a", "model", "access")
+        self.broker.authorize("session-a", "user-a", "model", "access")
+        for args in (("session-a", "user-b", "model", "access"),
+                     ("session-a", "user-a", "mcp", "access"),
+                     ("session-b", "user-a", "model", "access")):
+            with self.subTest(args=args):
+                with self.assertRaises(broker_module.RevokedGrant):
+                    self.broker.authorize(*args)
+        with self.assertRaises(policy.PolicyError):
+            self.broker.open_session("session-a", "user-b", "model", "access")
+
+    def test_revocation_invalidates_cached_tokens_and_existing_sessions(self):
+        self.broker.token("user-a", "model", "access")
+        self.broker.token("user-a", "mcp", "access")
+        self.broker.token("user-b", "model", "access")
+        self.broker.open_session("session-a", "user-a", "model", "access")
+        self.assertEqual(self.broker.revoke("user-a", audience="model"), 1)
+        with self.assertRaises(broker_module.RevokedGrant):
+            self.broker.authorize("session-a", "user-a", "model", "access")
+        renewed = self.broker.token("user-a", "model", "access")
+        self.assertEqual(renewed, "synthetic-user-a-model-1")
+        with self.assertRaises(broker_module.RevokedGrant):
+            self.broker.authorize("session-a", "user-a", "model", "access")
+        self.assertEqual(self.broker.token("user-a", "mcp", "access"), "synthetic-user-a-mcp-0")
+        self.assertEqual(self.broker.token("user-b", "model", "access"), "synthetic-user-b-model-0")
+        self.broker.open_session("session-new", "user-a", "model", "access")
+        self.broker.authorize("session-new", "user-a", "model", "access")
+
+    def test_revocation_before_first_token_invalidates_later_old_session(self):
+        self.assertEqual(self.broker.revoke("user-a", "model", "access"), 0)
+        # A revocation callback for a not-yet-seen key still advances its generation when acquisition begins.
+        self.broker.token("user-a", "model", "access")
+        self.assertEqual(self.broker.revoke("user-a", "model", "access"), 1)
+        with self.assertRaises(broker_module.RevokedGrant):
+            self.broker.open_session("old", "user-a", "model", "access")
+        self.assertEqual(self.broker.token("user-a", "model", "access"), "synthetic-user-a-model-2")
+
+    def test_concurrent_callers_share_one_acquisition(self):
+        started = threading.Event()
+        finish = threading.Event()
+        calls = []
+
+        def slow_acquire(subject, audience, purpose, generation):
+            calls.append((subject, audience, purpose, generation))
+            started.set()
+            finish.wait(2)
+            return {"value": "synthetic-shared", "expires_at": self.now[0] + 60}
+
+        broker = broker_module.SyntheticBroker(slow_acquire, clock=lambda: self.now[0])
+        results = []
+        threads = [threading.Thread(target=lambda: results.append(broker.token("user-a", "model", "access")))
+                   for _ in range(2)]
+        threads[0].start()
+        self.assertTrue(started.wait(1))
+        threads[1].start()
+        finish.set()
+        for thread in threads:
+            thread.join(2)
+            self.assertFalse(thread.is_alive())
+        self.assertEqual(results, ["synthetic-shared", "synthetic-shared"])
+        self.assertEqual(len(calls), 1)
+
+    def test_broker_has_no_persistence_api_and_grant_repr_hides_token(self):
+        value = self.broker.token("user-a", "model", "access")
+        grant = self.broker._grants[("user-a", "model", "access")]
+        self.assertNotIn(value, repr(grant))
+        self.assertFalse(hasattr(self.broker, "save"))
+        self.assertFalse(hasattr(self.broker, "load"))
+        environment = dict(os.environ)
+        with (mock.patch("builtins.open", side_effect=AssertionError("unexpected file open")),
+              mock.patch("os.open", side_effect=AssertionError("unexpected file descriptor"))):
+            self.broker.token("user-a", "model", "access")
+            self.broker.revoke("user-a", "model", "access")
+        self.assertEqual(dict(os.environ), environment)
+
+    def test_revocation_during_acquire_cannot_repopulate_old_generation(self):
+        started = threading.Event()
+        finish = threading.Event()
+
+        def slow_acquire(subject, audience, purpose, generation):
+            started.set()
+            finish.wait(2)
+            return {"value": "synthetic-late-token", "expires_at": self.now[0] + 60}
+
+        broker = broker_module.SyntheticBroker(slow_acquire, clock=lambda: self.now[0])
+        result = []
+        thread = threading.Thread(target=lambda: self._capture_token(broker, result))
+        thread.start()
+        self.assertTrue(started.wait(1))
+        broker.revoke("user-a", "model", "access")
+        finish.set()
+        thread.join(2)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(len(result), 1)
+        self.assertIsInstance(result[0], broker_module.RevokedGrant)
+
+    @staticmethod
+    def _capture_token(broker, result):
+        try:
+            result.append(broker.token("user-a", "model", "access"))
+        except Exception as error:
+            result.append(error)
+
+    def test_expiry_and_malformed_provider_responses_fail_closed(self):
+        self.now[0] += 61
+        with self.assertRaises(broker_module.RevokedGrant):
+            self.broker.open_session("expired", "user-a", "model", "access")
+        for response in (None, {}, {"value": "synthetic"}, {"value": "synthetic", "expires_at": True},
+                         {"value": "", "expires_at": self.now[0] + 10}):
+            broker = broker_module.SyntheticBroker(lambda *args: response, clock=lambda: self.now[0])
+            with self.subTest(response=response):
+                with self.assertRaises(policy.PolicyError):
+                    broker.token("user-a", "model", "access")
 
 
 class CleanupTests(unittest.TestCase):
@@ -335,13 +582,14 @@ class CleanupTests(unittest.TestCase):
             {"unexpected": True},
         ):
             self.write_manifest(**changes)
-            with self.subTest(changes=changes), self.assertRaises(policy.PolicyError):
-                policy.cleanup_prototype_state(self.parent, self.manifest)
+            with self.subTest(changes=changes):
+                with self.assertRaises(policy.PolicyError):
+                    policy.cleanup_prototype_state(self.parent, self.manifest)
 
 
 class PackagingIsolationTests(unittest.TestCase):
     def test_prototype_is_not_activated_in_existing_desktop_or_release_configuration(self):
-        repository = ROOT.parent
+        repository = REPOSITORY
         package = (repository / "desktop" / "package.json").read_text()
         workflow = (repository / ".github" / "workflows" / "desktop-release.yml").read_text()
         bundle = (repository / "desktop" / "scripts" / "bundle-cli.sh").read_text()

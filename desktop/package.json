@@ -25,6 +25,7 @@
     "appId": "com.microsoft.freehand",
     "files": [
       "main.js",
+      "launcher.js",
       "preload.js",
       "package.json",
       "build/icon.png",
