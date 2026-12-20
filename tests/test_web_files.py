@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import json
 from html import escape
 import subprocess
 import threading
@@ -383,7 +384,8 @@ def test_file_links_in_saved_and_streaming_replies(chrome_page, tmp_path, launch
         assert chrome_page.eval("document.querySelector('.file-open').textContent") == "中文评审稿（7页）"
         (c.cwd / "评审稿 (7 pages).pdf").unlink()
         chrome_page.eval("log.querySelector('.file-open').click()")
-        chrome_page.wait_for("document.querySelector('.preview-error')?.textContent.includes('no longer exists')")
+        chrome_page.wait_for("document.querySelector('.file-preview:not([hidden]) .preview-error')"
+                             "?.textContent.includes('no longer exists')")
         assert not chrome_page.exceptions
     finally:
         httpd.shutdown()
@@ -450,3 +452,136 @@ def test_the_page_may_load_site_icons_and_nothing_else_remote(tmp_path):
         c.close()
     assert "img-src 'self' data: blob: https://www.google.com https://*.gstatic.com;" in policy
     assert "default-src 'self';" in policy
+
+
+@pytest.mark.parametrize('source, path, tail', [
+    ('Created /home/benjaminteir/project/report.txt', '/home/benjaminteir/project/report.txt', ''),
+    ('/home/benjaminteir/project/report.txt', '/home/benjaminteir/project/report.txt', ''),
+    ('Created /home/benjaminteir/project/report.txt.', '/home/benjaminteir/project/report.txt', '.'),
+    ('Created (/home/benjaminteir/project/report.txt).', '/home/benjaminteir/project/report.txt', ').'),
+])
+def test_bare_absolute_file_paths_use_existing_file_buttons(source, path, tail):
+    html = markdown(source)
+    assert html.count('class="file-open"') == 1
+    assert f'data-file="{path}"' in html
+    assert f'title="Preview {path}"' in html
+    assert html.count('class="file-more"') == 1
+    assert '<a ' not in html
+    if tail:
+        assert f'</span>{tail}' in html
+
+
+def test_bare_absolute_file_paths_keep_markup_and_unicode_punctuation():
+    bold = markdown('Created **/home/benjaminteir/project/report.txt**')
+    assert bold.count('class="file-open"') == 1
+    assert '<strong>' in bold and 'data-file="/home/benjaminteir/project/report.txt"' in bold
+    for punctuation in ('…', '。', '！', '，'):
+        html = markdown(f'Created /home/benjaminteir/project/说明.txt{punctuation}')
+        assert html.count('class="file-open"') == 1
+        assert 'data-file="/home/benjaminteir/project/说明.txt"' in html
+        assert f'</span>{punctuation}' in html
+
+
+def test_bare_absolute_file_path_with_spaces_requires_angle_brackets():
+    path = '/home/benjaminteir/project/my report.txt'
+    html = markdown(f'Created <{path}>.')
+    assert html.count('class="file-open"') == 1
+    assert f'data-file="{path}"' in html
+    assert '</span>&gt;.' in html
+    plain = markdown(f'Created {path}')
+    assert 'class="file-open"' not in plain
+    assert f'data-file="{path}"' not in plain
+
+
+@pytest.mark.parametrize('source', [
+    '`/home/benjaminteir/project/report.txt`',
+    '```text\n/home/benjaminteir/project/report.txt\n```',
+    '    /home/benjaminteir/project/report.txt',
+    'Run /usr/bin/python /home/benjaminteir/project/report.txt',
+    'cat /home/benjaminteir/project/report.txt | less',
+    '/home/benjaminteir/project',
+    '/home/benjaminteir/project/no-extension',
+    'https://example.test/home/benjaminteir/project/report.txt',
+    'file:///home/benjaminteir/project/report.txt',
+    '//server/share/report.txt',
+    '[report](/home/benjaminteir/project/report.txt)',
+])
+def test_bare_absolute_file_detection_preserves_code_commands_and_other_links(source):
+    html = markdown(source)
+    expected = 1 if source.startswith('[report]') else 0
+    assert html.count('class="file-open"') == expected
+
+
+def test_bare_absolute_file_paths_escape_markup_and_do_not_nest_links():
+    html = markdown('Created </home/benjaminteir/report.txt> '
+                    '[/home/benjaminteir/project/report.txt](/home/benjaminteir/project/report.txt) '
+                    '`<img src=x onerror=alert(1)>`')
+    assert html.count('class="file-open"') == 2
+    assert html.count('<img ') == 0 and html.count('onerror=') == 1  # escaped code text, never an element/handler
+    assert '<button' in html and '<a ' not in html
+    attack = markdown('Created </home/benjaminteir/<img src=x onerror=alert(1)>.txt>')
+    assert 'class="file-open"' not in attack and '<img ' not in attack and '<script' not in attack
+
+
+def test_bare_absolute_paths_open_preview_and_preserve_server_denials(chrome_page, client):
+    sid = client.request('/api/sessions', {})[1]['id']
+    cwd = client.hub.cwd
+    report = cwd / 'report.txt'
+    spaced = cwd / 'my report.txt'
+    report.write_text('report contents')
+    spaced.write_text('spaced contents')
+    (cwd / 'folder').mkdir()
+    outside = Path('/etc/outside.txt')
+    html = cwd / 'page.html'
+    html.write_text('<script>window.pwned = true</script>')
+    svg = cwd / 'image.svg'
+    svg.write_text('<svg xmlns="http://www.w3.org/2000/svg"><script>window.pwned = true</script></svg>')
+    c = client.hub.controller(sid)
+    c.agent.journal('assistant', text='\n\n'.join([
+        f'[Markdown link]({report})',
+        f'Bare path: {report}',
+        f'Spaced path: <{spaced}>',
+        f'Punctuation: {report}.',
+        f'Missing: {cwd / "missing.txt"}',
+        f'Directory: {cwd / "folder"}',
+        f'Outside: {outside}',
+        f'HTML: {html}',
+        f'SVG: {svg}',
+        f'`Code: {report}`',
+    ]))
+    c.mine()
+    page = chrome_page
+    page.navigate(server.address(client.httpd, client.hub))
+    page.eval(f'openSession({json.dumps(sid)})')
+    page.wait_for("log.querySelectorAll('.file-open').length === 8")
+    paths = page.eval("[...log.querySelectorAll('.file-open')].map(b => b.dataset.file)")
+    assert paths == [str(report), str(report), str(spaced), str(report), str(cwd / 'missing.txt'),
+                     str(outside), str(html), str(svg)]
+    assert str(cwd / 'folder') not in paths and str(outside) in paths
+
+    def open_path(path):
+        page.eval("closeDrawer(); [...log.querySelectorAll('.file-open')]"
+                  f".find(b => b.dataset.file === {json.dumps(str(path))}).click()")
+
+    open_path(report)
+    page.wait_for("activeFile?.data?.text === 'report contents'")
+    assert page.eval('activeFile.path') == str(report)
+    assert page.eval("view.drawer === 'files' && !$('drawer').hidden")
+    open_path(spaced)
+    page.wait_for("activeFile?.data?.text === 'spaced contents'")
+    assert page.eval('activeFile.path') == str(spaced)
+    open_path(cwd / 'missing.txt')
+    page.wait_for("document.querySelector('.file-preview:not([hidden]) .preview-error')"
+                  "?.textContent.includes('no longer exists')")
+    open_path(outside)
+    page.wait_for("activeFile?.path === " + json.dumps(str(outside)) + " && !activeFile.loading")
+    page.wait_for("document.querySelector('.file-preview:not([hidden]) .preview-error')"
+                  "?.textContent.includes(\"outside the session's working directory\")")
+    open_path(html)
+    page.wait_for("activeFile?.data?.kind === 'html' && Boolean(document.querySelector('.preview-html'))")
+    assert page.eval("document.querySelector('.preview-html').sandbox.value") == 'allow-scripts'
+    assert not page.eval('window.pwned')
+    open_path(svg)
+    page.wait_for("activeFile?.path === " + json.dumps(str(svg)) + ' && !activeFile.loading')
+    assert not page.eval("window.pwned || document.querySelector('.preview-html script, .file-preview script')")
+    assert not page.exceptions

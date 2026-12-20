@@ -793,6 +793,36 @@ function bareWebLinks(source, link) {
   });
 }
 
+function bareFileLinks(source, fileLink) {
+  // Code, math and explicit links are already held as placeholders. As with bare web links, trim prose punctuation
+  // rather than guessing at the filesystem; the server remains the authority on existence and session roots.
+  const commands = "run|cat|less|more|head|tail|grep|find|ls|cp|mv|rm|open|code|cursor|python\\d*|node|npm|npx|git|"
+    + "bash|sh|zsh|fish|pwsh|powershell|curl|wget|ssh|scp|sudo|echo|printf|test|source|\\.";
+  const command = new RegExp(`^\\s*(?:${commands})(?:\\s|$)`, "i");
+  const prosePunctuation = /[.,;:!?。！？；：，、…]/;
+  return source.split(/(<br>)/).map((part, index) => {
+    if (index % 2 || /^ {4}/.test(part) || command.test(part) || /^\s*\/\S+\s+\S/.test(part)) return part;
+    const angle = /(&lt;)(\/(?!\/)(?:(?!&(?:lt|gt);)[^\n])+?\.[A-Za-z0-9]{1,12})(&gt;)/g;
+    return part.replace(angle, (_, open, path, close) => open + fileLink(path, path) + close)
+      .replace(/(^|[\s(*_])(\/(?!\/)[^\s<>"'`|]+)/g, (whole, prefix, candidate) => {
+        let path = candidate;
+        while (path) {
+          const last = path.at(-1), open = {")": "(", "]": "[", "}": "{"}[last];
+          if (open) {
+            const closes = whole.split(last).length - 1, opens = whole.split(open).length - 1;
+            if (closes <= opens) path = path.slice(0, -1);
+            else break;
+          } else if (prosePunctuation.test(last)) path = path.slice(0, -1);
+          else break;
+        }
+        const markup = /(?:\*\*|__|~~|\*|_)$/.exec(path);
+        if (markup) path = path.slice(0, -markup[0].length);
+        if (!/\/[^/]+\.[A-Za-z0-9]{1,12}$/.test(path) || /[?&:]/.test(path)) return whole;
+        return prefix + fileLink(path, path) + candidate.slice(path.length);
+      });
+  }).join("");
+}
+
 function inline(source) {
   // code first, then math: a $ in `code` is code; both are put back once the rest is marked up
   const codes = [], maths = [];
@@ -814,6 +844,10 @@ function inline(source) {
     : `<img class="md-img" alt="${alt}" data-path="${src}">`));
   // an address may hold parentheses of its own (Wikipedia's do): a pair inside it is part of it
   const link = (href, text) => hold(webLink(href, text));
+  const fileLink = (href, text) => hold(`<span class="file-link"><button type="button" class="file-open"`
+    + ` data-file="${href}" title="Preview ${href}">${fileIcon(href)}${text}</button>`
+    + `<button type="button" class="file-more" data-file="${href}"`
+    + ` aria-label="File actions: ${href}" title="File actions" aria-haspopup="menu">⋯</button></span>`);
   const destination = new RegExp(/\[([^\]\n]+)\]\([ \t]*/.source
     + /(&lt;[^\n]*?&gt;|(?:[^\s()\u0000-\u0003]|\([^\s()\u0000-\u0003]*\))+)/.source
     + /(?:\s+&quot;[^\n]*?&quot;)?[ \t]*\)/.source, "g");
@@ -823,12 +857,9 @@ function inline(source) {
     if (/^https?:\/\//i.test(href)) return link(href, text);
     if (/^(?:[a-z][a-z0-9+.-]*:|[?#]|\/\/|\\)/i.test(href)
         && !/^file:\/\//i.test(href) && !/^[a-z]:[/\\]/i.test(href)) return whole;
-    return hold(`<span class="file-link"><button type="button" class="file-open" data-file="${href}"`
-      + ` title="Preview ${href}">${fileIcon(href)}${text}</button>`
-      + `<button type="button" class="file-more" data-file="${href}"`
-      + ` aria-label="File actions: ${href}" title="File actions" aria-haspopup="menu">⋯</button></span>`);
+    return fileLink(href, text);
   }).replace(/&lt;(https?:\/\/(?:(?!&(?:lt|gt);)[^\s\u0000-\u0003])+)&gt;/gi, (_, href) => link(href, href));
-  s = bareWebLinks(s, link)
+  s = bareFileLinks(bareWebLinks(s, link), fileLink)
        .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
        .replace(/(^|[^_\w])__([^_\n]+)__(?![_\w])/g, "$1<strong>$2</strong>")
        .replace(/(^|[^*\w])\*([^*\s][^*\n]*)\*(?![*\w])/g, "$1<em>$2</em>")
