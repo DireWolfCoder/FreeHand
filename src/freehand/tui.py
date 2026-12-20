@@ -735,6 +735,11 @@ class InputBuffer(Buffer):
         self.selection_state = None
         return data
 
+    def selected(self) -> str:
+        """The selected input, with a partially selected paste or image placeholder taken whole."""
+        return "\n".join(self.text[start:end] for start, end in
+                         (self.span(*r) for r in self.document.selection_ranges() if r[0] != r[1]))
+
     def delete_before_cursor(self, count: int = 1) -> str:
         if count <= 0:
             return ""
@@ -750,6 +755,27 @@ class InputBuffer(Buffer):
         deleted = self.text[start:end]
         self.restore_document(Document(self.text[:start] + self.text[end:], start))
         return deleted
+
+
+def _copy_nowhere(text: str) -> None:
+    """A plain function stays unbound when the input control has not been given a clipboard callback."""
+
+
+class InputControl(BufferControl):
+    """Keep prompt_toolkit's mouse selection, and copy it when the drag ends."""
+
+    on_copy: Callable[[str], None] = _copy_nowhere
+
+    def mouse_handler(self, mouse_event: MouseEvent) -> Any:
+        kind = mouse_event.event_type
+        if kind == MouseEventType.MOUSE_DOWN:
+            self._press_cursor = self.buffer.cursor_position
+        result = super().mouse_handler(mouse_event)
+        if result is None and kind == MouseEventType.MOUSE_UP:
+            selected = self.buffer.selected()
+            if selected and self.buffer.cursor_position != self._press_cursor:
+                self.on_copy(selected)
+        return result
 
 
 class InputArea:
@@ -790,7 +816,7 @@ class InputArea:
             def copied(text: str) -> None:
                 copy_to_clipboard(text, self.app.output)
                 self.flash(f"Copied {len(text)} characters", 2.0)
-            log.on_copy = copied
+            log.on_copy = self.input_control.on_copy = copied
         self.app.ttimeoutlen = 0.1            # a lone Esc acts at once; Esc then Enter still adds a line
         self.app.timeoutlen = 0.15            # (Esc is also the start of Esc-Enter: wait for that only briefly)
         threading.Thread(target=self._animate, daemon=True).start()
@@ -1298,7 +1324,7 @@ class InputArea:
                 return [("class:placeholder", "Write to the model; it reads this before its next step")]
             return [("class:placeholder", "Ask anything · / commands · @ files")]
 
-        control = BufferControl(buffer=self.buffer, input_processors=[ConditionalProcessor(
+        control = self.input_control = InputControl(buffer=self.buffer, input_processors=[ConditionalProcessor(
             AfterInput(placeholder), filter=Condition(lambda: not self.buffer.text)), ShellMark()])
         self.input_window = Window(control, height=Dimension(min=1, max=12), wrap_lines=True,
                                    get_line_prefix=prefix, dont_extend_height=True)

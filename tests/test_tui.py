@@ -5,8 +5,11 @@ import io
 import re
 import subprocess
 import sys
+from types import SimpleNamespace
 
+from prompt_toolkit.data_structures import Point
 from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
 from prompt_toolkit.output import DummyOutput
 from rich.console import Console
 
@@ -59,6 +62,58 @@ def test_clipboard_image_on_macos(monkeypatch):
     assert inputs.clipboard_image() == PNG
     monkeypatch.setattr(subprocess, "run", lambda args, **kw: subprocess.CompletedProcess(args, 0, b"", b""))
     assert inputs.clipboard_image() is None
+
+
+def input_control(monkeypatch, text):
+    buffer = tui.InputBuffer()
+    buffer.text = text
+    control = tui.InputControl(buffer=buffer)
+    app = SimpleNamespace(layout=SimpleNamespace(current_control=control))
+    monkeypatch.setattr("prompt_toolkit.layout.controls.get_app", lambda: app)
+    control._last_get_processed_line = lambda _y: SimpleNamespace(display_to_source=lambda x: x)
+    copied = []
+    control.on_copy = copied.append
+    return buffer, control, copied
+
+
+def mouse(control, kind, x, y=0):
+    event = MouseEvent(position=Point(x=x, y=y), event_type=kind, button=MouseButton.LEFT, modifiers=frozenset())
+    return control.mouse_handler(event)
+
+
+def drag(control, start, end):
+    mouse(control, MouseEventType.MOUSE_DOWN, *start)
+    mouse(control, MouseEventType.MOUSE_MOVE, *end)
+    mouse(control, MouseEventType.MOUSE_UP, *end)
+
+
+def test_input_drag_copies_selection_without_changing_the_input(monkeypatch):
+    buffer, control, copied = input_control(monkeypatch, "hello world")
+    drag(control, (0, 0), (5, 0))
+    assert copied == ["hello"]
+    assert buffer.text == "hello world"
+    assert buffer.selected() == "hello"
+    mouse(control, MouseEventType.MOUSE_DOWN, 1)
+    mouse(control, MouseEventType.MOUSE_UP, 1)
+    assert copied == ["hello"]                  # a click without a new selection copies nothing
+
+
+def test_input_drag_copies_multiple_lines_and_double_click_copies_a_word(monkeypatch):
+    buffer, control, copied = input_control(monkeypatch, "one\ntwo\nthree")
+    drag(control, (0, 0), (5, 2))
+    assert copied == ["one\ntwo\nthree"]
+    mouse(control, MouseEventType.MOUSE_DOWN, 0, 1)
+    mouse(control, MouseEventType.MOUSE_UP, 0, 1)
+    mouse(control, MouseEventType.MOUSE_DOWN, 0, 1)
+    mouse(control, MouseEventType.MOUSE_UP, 0, 1)
+    assert copied[-1] == "two"
+
+
+def test_input_selection_copy_takes_a_placeholder_whole(monkeypatch):
+    buffer, control, copied = input_control(monkeypatch, "before [Image #1] after")
+    drag(control, (8, 0), (16, 0))
+    assert copied == ["[Image #1]"]
+    assert buffer.text == "before [Image #1] after"
 
 
 def test_replies_have_no_padding_around_them():
