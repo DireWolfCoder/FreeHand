@@ -482,15 +482,43 @@ def test_bare_absolute_file_paths_keep_markup_and_unicode_punctuation():
         assert f'</span>{punctuation}' in html
 
 
-def test_bare_absolute_file_path_with_spaces_requires_angle_brackets():
+def test_bare_absolute_file_path_with_spaces_and_angle_brackets():
     path = '/home/benjaminteir/project/my report.txt'
-    html = markdown(f'Created <{path}>.')
-    assert html.count('class="file-open"') == 1
-    assert f'data-file="{path}"' in html
-    assert '</span>&gt;.' in html
-    plain = markdown(f'Created {path}')
-    assert 'class="file-open"' not in plain
-    assert f'data-file="{path}"' not in plain
+    for source, tail in [(f'Created {path}.', '.'), (f'Created <{path}>.', '&gt;.')]:
+        html = markdown(source)
+        assert html.count('class="file-open"') == 1
+        assert f'data-file="{path}"' in html
+        assert f'</span>{tail}' in html
+
+
+def test_bare_spaced_paths_stop_at_extensions_and_keep_surrounding_prose():
+    compact = '/home/benjaminteir/gs-ai/Greenstep AI compact overview.html'
+    board = '/home/benjaminteir/gs-ai/North Star review board.html'
+    html = markdown(f'See {compact} for details, then {board}.')
+    assert html.count('class="file-open"') == 2
+    assert f'data-file="{compact}"' in html and f'data-file="{board}"' in html
+    assert '</span> for details, then ' in html and '</span>.' in html
+    assert f'data-file="{compact} for details' not in html
+
+    archive = markdown('Created /home/benjaminteir/project/my report.final.txt and /home/me/archive.tar.gz.')
+    assert 'data-file="/home/benjaminteir/project/my report.final.txt"' in archive
+    assert 'data-file="/home/me/archive.tar.gz"' in archive
+
+    lines = markdown(f'{compact}\n{board}')
+    assert lines.count('class="file-open"') == 2
+    assert f'data-file="{compact}"' in lines and f'data-file="{board}"' in lines
+
+
+def test_bare_spaced_paths_keep_wrappers_markup_and_command_exclusions():
+    path = '/home/benjaminteir/gs-ai/Greenstep AI compact overview.html'
+    wrapped = markdown(f'Created ({path}).')
+    assert f'data-file="{path}"' in wrapped and '</span>).' in wrapped
+    bold = markdown(f'Created **{path}** today.')
+    assert f'data-file="{path}"' in bold and '<strong>' in bold and '</span></strong> today.' in bold
+    for source in (f'`{path}`', f'cat {path}', f'/bin/cat {path}',
+                   f'Run /usr/bin/python {path}', f'/usr/bin/python {path}',
+                   f'/usr/bin/python3.12 {path}', f'/usr/bin/env python {path}', f'    {path}'):
+        assert 'class="file-open"' not in markdown(source)
 
 
 @pytest.mark.parametrize('source', [
@@ -540,7 +568,10 @@ def test_bare_absolute_paths_open_preview_and_preserve_server_denials(chrome_pag
     c.agent.journal('assistant', text='\n\n'.join([
         f'[Markdown link]({report})',
         f'Bare path: {report}',
-        f'Spaced path: <{spaced}>',
+        f'Spaced path: {spaced}',
+        f'Bracketed path: <{spaced}>',
+        f'Missing spaced: {cwd / "missing report.txt"}',
+        f'Outside spaced: {Path("/etc/outside report.txt")}',
         f'Punctuation: {report}.',
         f'Missing: {cwd / "missing.txt"}',
         f'Directory: {cwd / "folder"}',
@@ -553,9 +584,10 @@ def test_bare_absolute_paths_open_preview_and_preserve_server_denials(chrome_pag
     page = chrome_page
     page.navigate(server.address(client.httpd, client.hub))
     page.eval(f'openSession({json.dumps(sid)})')
-    page.wait_for("log.querySelectorAll('.file-open').length === 8")
+    page.wait_for("log.querySelectorAll('.file-open').length === 11")
     paths = page.eval("[...log.querySelectorAll('.file-open')].map(b => b.dataset.file)")
-    assert paths == [str(report), str(report), str(spaced), str(report), str(cwd / 'missing.txt'),
+    assert paths == [str(report), str(report), str(spaced), str(spaced), str(cwd / 'missing report.txt'),
+                     str(Path('/etc/outside report.txt')), str(report), str(cwd / 'missing.txt'),
                      str(outside), str(html), str(svg)]
     assert str(cwd / 'folder') not in paths and str(outside) in paths
 
@@ -570,6 +602,13 @@ def test_bare_absolute_paths_open_preview_and_preserve_server_denials(chrome_pag
     open_path(spaced)
     page.wait_for("activeFile?.data?.text === 'spaced contents'")
     assert page.eval('activeFile.path') == str(spaced)
+    open_path(cwd / 'missing report.txt')
+    page.wait_for("document.querySelector('.file-preview:not([hidden]) .preview-error')"
+                  "?.textContent.includes('no longer exists')")
+    open_path(Path('/etc/outside report.txt'))
+    page.wait_for("activeFile?.path === " + json.dumps('/etc/outside report.txt') + ' && !activeFile.loading')
+    page.wait_for("document.querySelector('.file-preview:not([hidden]) .preview-error')"
+                  "?.textContent.includes(\"outside the session's working directory\")")
     open_path(cwd / 'missing.txt')
     page.wait_for("document.querySelector('.file-preview:not([hidden]) .preview-error')"
                   "?.textContent.includes('no longer exists')")

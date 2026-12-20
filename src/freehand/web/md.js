@@ -796,15 +796,24 @@ function bareWebLinks(source, link) {
 function bareFileLinks(source, fileLink) {
   // Code, math and explicit links are already held as placeholders. As with bare web links, trim prose punctuation
   // rather than guessing at the filesystem; the server remains the authority on existence and session roots.
-  const commands = "run|cat|less|more|head|tail|grep|find|ls|cp|mv|rm|open|code|cursor|python\\d*|node|npm|npx|git|"
-    + "bash|sh|zsh|fish|pwsh|powershell|curl|wget|ssh|scp|sudo|echo|printf|test|source|\\.";
-  const command = new RegExp(`^\\s*(?:${commands})(?:\\s|$)`, "i");
+  const commands = "run|cat|less|more|head|tail|grep|find|ls|cp|mv|rm|open|code|cursor|python\\d*(?:\\.\\d+)*|"
+    + "node|npm|npx|git|bash|sh|zsh|fish|pwsh|powershell|curl|wget|ssh|scp|sudo|echo|printf|test|source|\\.";
+  const command = new RegExp(`^\\s*(?:${commands}|env)(?:\\s|$)`, "i");
+  const executableCommand = new RegExp(`^(?:${commands}|env)$`, "i");
+  const absoluteCommand = /^\s*\/(\S+)\s+\S/;
   const prosePunctuation = /[.,;:!?。！？；：，、…]/;
   return source.split(/(<br>)/).map((part, index) => {
-    if (index % 2 || /^ {4}/.test(part) || command.test(part) || /^\s*\/\S+\s+\S/.test(part)) return part;
+    const invocation = absoluteCommand.exec(part);
+    const executable = invocation?.[1].split("/").pop() || "";
+    // An absolute document path may contain spaces; an absolute executable invocation may not become a file link.
+    if (index % 2 || /^ {4}/.test(part) || command.test(part)
+        || invocation && executableCommand.test(executable)) return part;
     const angle = /(&lt;)(\/(?!\/)(?:(?!&(?:lt|gt);)[^\n])+?\.[A-Za-z0-9]{1,12})(&gt;)/g;
+    // End at an extension boundary so spaces belong to the filename, not to the prose that follows it.
+    const bare = new RegExp(/(^|[\s(*_])(\/(?!\/)[^\n<>"'`|]*?\.[A-Za-z0-9]{1,12}(?:\.[A-Za-z0-9]{1,12})*)/.source
+      + /(?=$|[\s.,;:!?)\]}。！？；：，、…*_])/.source, "g");
     return part.replace(angle, (_, open, path, close) => open + fileLink(path, path) + close)
-      .replace(/(^|[\s(*_])(\/(?!\/)[^\s<>"'`|]+)/g, (whole, prefix, candidate) => {
+      .replace(bare, (whole, prefix, candidate) => {
         let path = candidate;
         while (path) {
           const last = path.at(-1), open = {")": "(", "]": "[", "}": "{"}[last];
