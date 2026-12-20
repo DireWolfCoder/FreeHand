@@ -804,17 +804,15 @@ function bareFileLinks(source, fileLink) {
   const prosePunctuation = /[.,;:!?。！？；：，、…]/;
   return source.split(/(<br>)/).map((part, index) => {
     if (index % 2 || /^ {4}/.test(part) || command.test(part)) return part;
-    // Once an absolute executable invocation starts, its arguments are command text, not document links. Prose before
-    // it can still contain ordinary document paths.
+    // Mixed prose and an absolute executable invocation stay wholly unlinked rather than guessing at the boundary.
     const invocation = [...part.matchAll(absoluteCommand)]
-      .find((match) => executableCommand.test(match[1].split("/").pop() || ""));
-    const commandTail = invocation ? part.slice(invocation.index) : "";
-    const prose = commandTail ? part.slice(0, invocation.index) : part;
+      .some((match) => executableCommand.test(match[1].split("/").pop() || ""));
+    if (invocation) return part;
     const angle = /(&lt;)(\/(?!\/)(?:(?!&(?:lt|gt);)[^\n])+?\.[A-Za-z0-9]{1,12})(&gt;)/g;
     // End at an extension boundary so spaces belong to the filename, not to the prose that follows it.
     const bare = new RegExp(/(^|[\s(*_])(\/(?!\/)[^\n<>"'`|]*?\.[A-Za-z0-9]{1,12}(?:\.[A-Za-z0-9]{1,12})*)/.source
       + /(?=$|[\s.,;:!?)\]}。！？；：，、…*_])/.source, "g");
-    return prose.replace(angle, (_, open, path, close) => open + fileLink(path, path) + close)
+    return part.replace(angle, (_, open, path, close) => open + fileLink(path, path) + close)
       .replace(bare, (whole, prefix, candidate) => {
         let path = candidate;
         while (path) {
@@ -830,7 +828,7 @@ function bareFileLinks(source, fileLink) {
         if (markup) path = path.slice(0, -markup[0].length);
         if (!/\/[^/]+\.[A-Za-z0-9]{1,12}$/.test(path) || /[?&:]/.test(path)) return whole;
         return prefix + fileLink(path, path) + candidate.slice(path.length);
-      }) + commandTail;
+      });
   }).join("");
 }
 

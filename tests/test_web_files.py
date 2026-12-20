@@ -516,8 +516,8 @@ def test_bare_spaced_paths_keep_wrappers_markup_and_command_exclusions():
     bold = markdown(f'Created **{path}** today.')
     assert f'data-file="{path}"' in bold and '<strong>' in bold and '</span></strong> today.' in bold
     mixed = markdown(f'Open {path} and run /usr/bin/python /home/me/other.txt')
-    assert mixed.count('class="file-open"') == 1
-    assert f'data-file="{path}"' in mixed
+    assert mixed.count('class="file-open"') == 0
+    assert f'data-file="{path}"' not in mixed
     assert 'data-file="/usr/bin/python ' not in mixed
 
     for source in (f'`{path}`', f'cat {path}', f'open {path}', f'run {path}', f'source {path}', f'/bin/cat {path}',
