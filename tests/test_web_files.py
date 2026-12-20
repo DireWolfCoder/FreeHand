@@ -494,7 +494,7 @@ def test_bare_absolute_file_path_with_spaces_and_angle_brackets():
 def test_bare_spaced_paths_stop_at_extensions_and_keep_surrounding_prose():
     compact = '/home/benjaminteir/gs-ai/Greenstep AI compact overview.html'
     board = '/home/benjaminteir/gs-ai/North Star review board.html'
-    html = markdown(f'See {compact} for details, then {board}.')
+    html = markdown(f'Open {compact} for details, then {board}.')
     assert html.count('class="file-open"') == 2
     assert f'data-file="{compact}"' in html and f'data-file="{board}"' in html
     assert '</span> for details, then ' in html and '</span>.' in html
@@ -515,7 +515,12 @@ def test_bare_spaced_paths_keep_wrappers_markup_and_command_exclusions():
     assert f'data-file="{path}"' in wrapped and '</span>).' in wrapped
     bold = markdown(f'Created **{path}** today.')
     assert f'data-file="{path}"' in bold and '<strong>' in bold and '</span></strong> today.' in bold
-    for source in (f'`{path}`', f'cat {path}', f'/bin/cat {path}',
+    mixed = markdown(f'Open {path} and run /usr/bin/python /home/me/other.txt')
+    assert mixed.count('class="file-open"') == 1
+    assert f'data-file="{path}"' in mixed
+    assert 'data-file="/usr/bin/python ' not in mixed
+
+    for source in (f'`{path}`', f'cat {path}', f'open {path}', f'run {path}', f'source {path}', f'/bin/cat {path}',
                    f'Run /usr/bin/python {path}', f'/usr/bin/python {path}',
                    f'/usr/bin/python3.12 {path}', f'/usr/bin/env python {path}', f'    {path}'):
         assert 'class="file-open"' not in markdown(source)
