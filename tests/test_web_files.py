@@ -236,6 +236,23 @@ def test_file_info_version_tracks_size_and_modification_time(client):
     assert second != first
 
 
+def test_docx_preview_uses_existing_file_access_boundaries(client):
+    from zipfile import ZipFile
+
+    sid = client.request("/api/sessions", {})[1]["id"]
+    path = client.hub.cwd / "review.docx"
+    xml = ('<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+           '<w:body><w:p><w:r><w:t>Authorized preview</w:t></w:r></w:p></w:body></w:document>')
+    with ZipFile(path, "w") as archive:
+        archive.writestr("word/document.xml", xml)
+    at = f"/api/sessions/{sid}/file-preview?path="
+    status, info = client.request(at + "review.docx")
+    assert status == 200 and info["kind"] == "docx"
+    assert info["blocks"][0]["runs"][0]["text"] == "Authorized preview"
+    assert client.request(at + "missing.docx")[0] == 404
+    assert client.request(at + "../outside.docx")[0] == 404
+
+
 def test_invalid_missing_outside_and_symlink_paths_are_refused(client, launches):
     sid = client.request("/api/sessions", {})[1]["id"]
     cwd = client.hub.cwd

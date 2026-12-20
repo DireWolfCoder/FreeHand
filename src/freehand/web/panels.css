@@ -153,6 +153,13 @@ dialog.stacked { z-index: 2; }
 .preview-content .preview-markdown { padding: 24px 28px; background: var(--bg); border-radius: 4px;
   box-shadow: 0 2px 14px #0000000a; }
 .preview-content .preview-source .code { margin-top: 0; }
+.preview-word { max-width: 760px; margin: 20px auto; padding: 40px; background: var(--bg); color: var(--ink);
+  border: 1px solid var(--hair); border-radius: 3px; line-height: 1.55; overflow-wrap: anywhere; }
+.preview-word p { white-space: pre-wrap; min-height: 1em; margin: 0 0 0.8em; }
+.preview-word h1, .preview-word h2, .preview-word h3 { margin: 1em 0 0.5em; line-height: 1.2; }
+.preview-word table { width: 100%; border-collapse: collapse; margin: 1em 0; }
+.preview-word td { border: 1px solid var(--hair); padding: 6px 9px; vertical-align: top; }
+.preview-word td p { margin: 0; }
 .preview-unavailable { display: flex; flex-direction: column; align-items: center; text-align: center;
   max-width: 420px; margin: min(12vh, 80px) auto; gap: 12px; }
 .preview-file-icon .i { width: 40px; height: 40px; color: var(--muted); }

@@ -32,6 +32,7 @@ add model tools, change messages, or introduce automatic agent workflows.
   the browser's page/zoom/print controls. The folder icon returns to the file browser.
 - Text/code use escaped source; Markdown can switch between
   **Source** and **Rendered**; PNG, JPEG, GIF and WebP use the existing image endpoint. HTML and SVG never run.
+  Word `.docx` files have a local, read-only simplified text preview; images and page layout are not reproduced.
 - Preview tabs preserve their individual view, source/rendered mode and scroll position. Arrow keys move between
   tabs. A visible preview checks its file version and rereads automatically when it changes, including during a turn;
   a background tab refreshes when revisited. Closing a tab does not delete the file. At most twelve previews are kept.

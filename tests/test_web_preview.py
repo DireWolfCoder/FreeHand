@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 
 import pytest
+from zipfile import ZipFile
 
 from freehand import server
 from repl_driver import wait_until
@@ -366,3 +367,32 @@ def test_visible_preview_refresh_preserves_source_mode_and_scroll(chrome_page, c
     path.write_text('# Third\n')
     page.wait_for("document.querySelector('.file-preview:not([hidden])')?.textContent.includes('# Third')", timeout=5)
     assert not page.exceptions
+
+
+
+def test_docx_preview_is_local_read_only_and_escapes_document_text(chrome_page, client, launches):
+    sid = client.request('/api/sessions', {})[1]['id']
+    path = client.hub.cwd / 'review.docx'
+    xml = ('<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+           '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:rPr><w:b/></w:rPr>'
+           '<w:t>&lt;img src=x onerror=alert(1)&gt;</w:t></w:r></w:p>'
+           '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Table cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>'
+           '</w:body></w:document>')
+    with ZipFile(path, 'w') as archive:
+        archive.writestr('word/document.xml', xml)
+        archive.writestr('word/media/image.png', b'not fetched or rendered')
+    before = path.read_bytes()
+    page = chrome_page
+    page.navigate(server.address(client.httpd, client.hub))
+    page.eval(f'openSession({json.dumps(sid)})')
+    page.wait_for('Boolean(view.session)')
+    page.eval(f"previewFile({json.dumps(sid)}, 'review.docx')")
+    page.wait_for("activeFile?.data?.kind === 'docx' && !activeFile.loading")
+    assert page.eval("document.querySelector('.preview-word h1 strong').textContent") == '<img src=x onerror=alert(1)>'
+    assert page.eval("document.querySelector('.preview-word h1 img')") is None
+    assert page.eval("document.querySelector('.preview-word td').textContent") == 'Table cell'
+    assert 'Images and page layout are not shown' in page.eval("document.querySelector('.file-preview').textContent")
+    page.eval("document.querySelector('.preview-tools [aria-haspopup]').click()")
+    menu_item(page, 'Download')
+    assert path.read_bytes() == before
+    assert not launches and not page.exceptions

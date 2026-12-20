@@ -35,8 +35,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from freehand import (__version__, attachments, connections, export, mcp, modelicons, session, ui, usercommands,
-                      workbench)
+from freehand import (__version__, attachments, connections, export, mcp, modelicons, office_preview, session, ui,
+                      usercommands, workbench)
 from freehand.control import IMAGES_MAX, ControlError, Controller, history
 from freehand.html_preview import HTML_FILES, HTMLPreviews
 from freehand.runtime import auth, providers
@@ -157,7 +157,13 @@ def file_preview(path: Path) -> dict[str, Any]:
     """Only data; executable documents are served separately by HTMLPreviews."""
     info = linked_file_info(path)
     image = path.suffix.lower() in {".png", ".jpg", ".jpeg", ".gif", ".webp"}
-    if path.suffix.lower() in {".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".zip"}:
+    if path.suffix.lower() == ".docx":
+        try:
+            blocks = office_preview.word_preview(path)
+        except office_preview.PreviewError as exc:
+            raise ApiError(415, str(exc), file=info) from None
+        return {**info, "kind": "docx", "size": path.stat().st_size, "blocks": blocks}
+    if path.suffix.lower() in {".xlsx", ".pptx", ".odt", ".ods", ".odp", ".zip"}:
         raise ApiError(415, "This document type has no inline preview. "
                        "Download it or open it with an app instead.", file=info)
     if path.suffix.lower() == ".pdf":

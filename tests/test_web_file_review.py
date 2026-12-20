@@ -27,7 +27,7 @@ CASES = [
     ('budget.csv', 'CSV 表格', 'csv'), ('results.tsv', 'TSV 表格', 'csv'),
     ('example.py', 'Python 代码', 'text'), ('app.js', 'JavaScript 代码', 'text'),
     ('config.json', 'JSON 配置', 'text'), ('run.log', '日志', 'text'), ('notes.txt', '纯文本', 'text'),
-    ('document.docx', 'Word 文档', 'unavailable'), ('workbook.xlsx', 'Excel 工作簿', 'unavailable'),
+    ('document.docx', 'Word 文档', 'docx'), ('workbook.xlsx', 'Excel 工作簿', 'unavailable'),
     ('slides.pptx', 'PowerPoint 演示文稿', 'unavailable'), ('archive.zip', '压缩包', 'unavailable'),
     ('program.bin', '二进制文件', 'unavailable'),
 ]
@@ -170,7 +170,7 @@ export function canPreview(type) {\n  return types.includes(type);\n}\n''')
                                   '10:00:01 INFO HTML resources loaded\n10:00:02 INFO Sandbox checks passed\n')
     (folder / 'notes.txt').write_text('文件预览测试笔记\n\n普通文本保持可读，不当成 HTML 执行。\n'
                                     '所有文件都可复制路径、下载，并在 Finder 中显示。\n')
-    # Office containers are intentionally not interpreted by Freehand; no Office app is required for these checks.
+    # Other Office containers remain unsupported; DOCX uses only its local document XML, with no Office app.
     office_examples(folder)
     with ZipFile(folder / 'archive.zip', 'w') as archive:
         archive.writestr('README.txt', 'Offline file-preview fixture.')
@@ -236,7 +236,8 @@ def test_file_matrix_previews_menus_downloads_copy_and_finder(review, launches, 
         else:
             page.wait_for('activeFile?.path === ' + json.dumps('review/' + name) + ' && !activeFile.loading')
             expected = {'html': '.preview-html', 'markdown': '.preview-markdown h1', 'pdf': '.preview-pdf',
-                        'csv': '.data-table', 'text': '.preview-source code', 'unavailable': '.preview-unavailable'}
+                        'csv': '.data-table', 'text': '.preview-source code', 'docx': '.preview-word',
+                        'unavailable': '.preview-unavailable'}
             page.wait_for(f"Boolean(activeFile.panel.querySelector({json.dumps(expected[kind])}))")
             if kind == 'html':
                 page.wait_for('previewChecks.length === 1')
