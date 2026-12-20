@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "policy_id": "synthetic-windows-prototype-v1",
+  "identity": {
+    "mode": "pkce-prototype",
+    "tenant_id": "00000000-0000-0000-0000-000000000001",
+    "client_id": "00000000-0000-0000-0000-000000000002",
+    "redirect_uri": "http://127.0.0.1:14550/auth/callback",
+    "scopes": [
+      "openid",
+      "api://synthetic-model/.default",
+      "api://synthetic-mcp/.default"
+    ]
+  },
+  "model": {
+    "endpoint": "https://bifrost.synthetic.invalid",
+    "protocol": "openai-responses",
+    "allowed_models": ["approved-model"],
+    "token_audience": "api://synthetic-model"
+  },
+  "mcp": {
+    "servers": {
+      "help": {
+        "endpoint": "https://mcp.synthetic.invalid:8443",
+        "allowed_tools": ["search_articles", "get_article"],
+        "token_audience": "api://synthetic-mcp"
+      }
+    }
+  }
+}

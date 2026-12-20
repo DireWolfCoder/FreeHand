@@ -1,0 +1,44 @@
+# INERT DESIGN FRAGMENT: not referenced by desktop/package.json or any workflow.
+# Merge only after native Windows runtime, policy enforcement, identity and cleanup implementation are reviewed.
+appId: com.microsoft.freehand
+productName: Freehand
+files:
+  - main.js
+  - preload.js
+  - package.json
+  - build/icon.png
+  - recovery.js
+  - notice.js
+  - notice.html
+  - notice-preload.js
+  - notice-sound.js
+  - updates.js
+extraResources:
+  - from: runtime/freehand
+    to: freehand
+    filter:
+      - **/*
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: Freehand-${version}-setup-${arch}.${ext}
+  # A real release must sign the executable and installer with the approved EV/AKV or trusted-signing identity.
+  # Do not set signingHashAlgorithms or a certificate subject to bypass an unavailable identity.
+  signAndEditExecutable: true
+  signingHashAlgorithms:
+    - sha256
+  rfc3161TimeStampServer: https://timestamp.digicert.com
+nsis:
+  oneClick: false
+  perMachine: true
+  allowElevation: true
+  allowToChangeInstallationDirectory: false
+  createDesktopShortcut: false
+  createStartMenuShortcut: true
+  shortcutName: Freehand
+  uninstallDisplayName: Freehand
+  deleteAppDataOnUninstall: false
+  differentialPackage: true
+# No policy JSON, auth.json, .env, user profile, WSL distribution, or personal launcher belongs in extraResources.
