@@ -2079,11 +2079,7 @@ class Interactive:
 
     # ---- commands --------------------------------------------------------------------------------------------------- #
     def set_session_config(self, key: str, value: Any) -> None:
-        self.agent.cfg[key] = value
-        path = self.dir / "config.json"
-        cfg = json.loads(path.read_text(encoding="utf-8"))
-        cfg[key] = value
-        session._atomic_write_json(path, cfg)
+        self.agent.update_config({key: value})
 
     def set_config(self, key: str, value: Any) -> None:
         self.set_session_config(key, value)
@@ -3350,7 +3346,7 @@ def run_headless(session_dir: Path, *, console: Console, json_out: Any = None, m
             status, summary = str(agent.meta["status"]), agent.meta.get("finish_summary")
         else:
             agent.start()
-            agent.cfg.update(overrides or {})
+            agent.apply_overrides(overrides or {})
             problem = session.credentials_problem(agent.cfg)
             if problem:
                 console.print(Text(problem))

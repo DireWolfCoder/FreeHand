@@ -708,7 +708,7 @@ def run_interactive(cwd: Path, args: argparse.Namespace, overrides: dict[str, An
             print(f"Ignored for a resumed session: {', '.join('--' + k.replace('_', '-') for k in bound)}.", file=sys.stderr)
         for key, value in overrides.items():         # model and effort apply to it, without becoming defaults
             if key not in bound:
-                app.agent.cfg[key] = value
+                app.agent.apply_overrides({key: value})
     return app.run()
 
 

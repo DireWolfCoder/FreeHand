@@ -621,6 +621,14 @@ class _StallWatch:
 
 
 def _abortable_opener(tracker: _SocketTracker) -> urllib.request.OpenerDirector:
+    try:
+        from . import managed
+    except ImportError:
+        import managed
+    managed.check_environment()
+    # build_opener's default ProxyHandler reads process variables. Managed routes bypass them completely.
+    proxy_handler = urllib.request.ProxyHandler({}) if managed.enabled() else urllib.request.ProxyHandler()
+
     def wrap_create(orig: Any) -> Any:
         def create(*args: Any, **kwargs: Any) -> Any:
             return tracker.track(orig(*args, **kwargs))
@@ -647,7 +655,7 @@ def _abortable_opener(tracker: _SocketTracker) -> urllib.request.OpenerDirector:
             # check_hostname argument (the context carries it), and passing either fails every HTTPS call there.
             return self.do_open(_HTTPSConn, req, context=self._context)
 
-    return urllib.request.build_opener(_HTTPHandler(), _HTTPSHandler())
+    return urllib.request.build_opener(proxy_handler, _HTTPHandler(), _HTTPSHandler())
 
 
 class _TrackedNetStream:
@@ -1223,6 +1231,11 @@ def anthropic_client(api_key: str, base_url: str, max_retries: int = 0, timeout:
     (https://aiplatform.googleapis.com/v1/projects/<project>/locations/<location>); the SDK's Vertex client puts
     the model in the path and the API version in the body."""
     import anthropic
+    try:
+        from . import managed
+    except ImportError:
+        import managed
+    managed.check_environment()
     kwargs: dict[str, Any] = {"base_url": base_url, "max_retries": max_retries, "timeout": timeout}
     if urllib.parse.urlsplit(base_url).hostname in ("127.0.0.1", "localhost", "::1"):
         kwargs["http_client"] = anthropic.DefaultHttpxClient(

@@ -1168,10 +1168,7 @@ class Controller:
                     raise ControlError(str(exc)) from None
                 changes.update(route)
             changes.update(session.model_changes(self.agent.cfg, value))
-        cfg = json.loads((self.dir / "config.json").read_text(encoding="utf-8"))
-        cfg.update(changes)
-        session._atomic_write_json(self.dir / "config.json", cfg)
-        self.agent.cfg.update(changes)
+        self.agent.update_config(changes)
         if key == "progress_updates":
             self.agent.load_prompt()
         self.mine()                                  # a switch of API is journaled

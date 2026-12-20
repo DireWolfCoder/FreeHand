@@ -22,7 +22,7 @@ except ImportError:
     fcntl = None  # type: ignore[assignment]
 
 from freehand import modelmetadata
-from freehand.runtime import auth, imagefiles, providers
+from freehand.runtime import auth, imagefiles, managed, providers
 from freehand.runtime.agent import DEFAULT_CONFIG, base_model
 
 PROMPT = Path(__file__).resolve().parent / "prompt.md"
@@ -242,6 +242,11 @@ def _atomic_write_json(path: Path, data: Any) -> None:
 
 def write_settings(data: dict[str, Any]) -> None:
     """Through a temporary file, so that an interrupted write leaves the old settings."""
+    policy = managed.load()
+    managed.check_environment()
+    if policy is not None:
+        for key, value in data.items():
+            managed.check_setting(policy, key, value)
     _atomic_write_json(settings_path(), data)
 
 
@@ -301,6 +306,10 @@ def model_changes(config: dict[str, Any], model: str) -> dict[str, Any]:
 
 def save_setting(key: str, value: Any) -> None:
     """Set one key. Raises SettingsError rather than replace a file it could not read."""
+    policy = managed.load()
+    managed.check_environment()
+    if policy is not None:
+        managed.check_setting(policy, key, value)
     with _settings_lock():
         data = read_settings()
         data[key] = value
@@ -310,6 +319,10 @@ def save_setting(key: str, value: Any) -> None:
 
 def save_session_setting(config: dict[str, Any], key: str, value: Any) -> None:
     """A model selected in an older connection must not overwrite a different new-session default."""
+    policy = managed.load()
+    managed.check_environment()
+    if policy is not None:
+        managed.check_setting(policy, key, value)
     with _settings_lock():
         data = read_settings()
         if data.get("active_connection") and config.get("connection_id") != data["active_connection"]:
@@ -401,6 +414,8 @@ def credentials_problem(cfg: dict[str, Any]) -> str | None:
             return copilot.INSTALL
         return None if copilot.ready() else "Not signed in with GitHub Copilot. Run `freehand login copilot`."
     mode = str(cfg.get("auth") or "auto")
+    if mode == "entra-broker":
+        return "Managed broker credentials are not implemented; no static key fallback is allowed."
     env = str(providers.key_env(cfg, prov) or "")
     if mode == "google":
         return auth.google_problem()
@@ -574,6 +589,13 @@ def new_config(cwd: Path, *, interactive: bool, overrides: dict[str, Any] | None
     config["reasoning_effort"] = fit_effort(config.get("reasoning_effort"), model_efforts(config))
     # Last, once the address is settled: the provider's own key only goes to the provider's own address.
     config["api_key_env"] = providers.key_env(config, providers.get(config.get("provider")))
+    policy = managed.load()
+    managed.check_environment()
+    if policy is not None:
+        managed.enforce_session(policy, settings)
+        managed.enforce_session(policy, overrides or {})
+        config.update(managed.effective_model(policy, {}, (overrides or {}).get("model") or settings.get("model")))
+        config["mcp_servers"] = managed.mcp_servers(policy)
     return config
 
 

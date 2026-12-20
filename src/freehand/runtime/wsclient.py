@@ -32,6 +32,13 @@ class Closed(Exception):
 
 def _proxy_for(scheme: str, host: str) -> str | None:
     """Return an HTTP(S) proxy URL for *host* when configured and not bypassed by NO_PROXY."""
+    try:
+        from . import managed
+    except ImportError:
+        import managed
+    managed.check_environment()
+    if managed.enabled():
+        return None  # Managed routes always connect directly; machine policy owns any required egress proxy.
     if not host or host in ("127.0.0.1", "localhost", "::1") or urllib.request.proxy_bypass(host):
         return None
     proxies = urllib.request.getproxies()

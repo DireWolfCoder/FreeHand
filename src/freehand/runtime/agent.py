@@ -58,6 +58,7 @@ try:                                   # imported as freehand.runtime.agent
     from . import shellenv as _shellenv
     from . import calltrace as _trace
     from . import imagefiles as _images
+    from . import managed as _managed
 except ImportError:                    # run as a script (container mode): its own directory holds the siblings
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import auth as _auth  # noqa: E402
@@ -67,6 +68,7 @@ except ImportError:                    # run as a script (container mode): its o
     import shellenv as _shellenv  # noqa: E402
     import calltrace as _trace  # noqa: E402
     import imagefiles as _images  # noqa: E402
+    import managed as _managed  # noqa: E402
 # Re-exported: the stream helpers live with the providers.
 StreamFailure, StreamInterrupted = _providers.StreamFailure, _providers.StreamInterrupted
 iter_sse, read_stream = _providers.iter_sse, _providers.read_stream
@@ -921,6 +923,13 @@ class Agent:
         except Exception as exc:  # noqa: BLE001
             self.notes.append(f"[harness] config.json is not valid JSON ({exc}); the previous settings stay in effect.")
             return
+        policy = _managed.load()
+        _managed.check_environment()
+        if policy is not None:
+            # Managed mode fails closed, unlike the ordinary invalid-config note above. Saved sessions are
+            # revalidated on every load; their route and connection snapshots are never trusted.
+            _managed.enforce_session(policy, data)
+            data = {**data, **_managed.effective_model(policy, data, data.get("model"))}
         cfg = dict(DEFAULT_CONFIG)
         cfg.update(data)
         if not data.get("api_key_env"):
@@ -942,10 +951,44 @@ class Agent:
         if self.cfg.get("progress_updates") is True:
             self.prompt += _progress.PROMPT
 
+    def update_config(self, changes: dict[str, Any]) -> None:
+        """Validate a complete prospective session config, write it atomically, then update memory."""
+        raw = json.loads((self.h / "config.json").read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError("config.json must be a JSON object")
+        prospective = {**raw, **changes}
+        policy = _managed.load()
+        _managed.check_environment()
+        if policy is not None:
+            _managed.enforce_session(policy, prospective)
+            prospective.update(_managed.effective_model(policy, {}, prospective.get("model")))
+        write_json(self.h / "config.json", prospective)
+        self.cfg.update(prospective)
+
+    def apply_overrides(self, overrides: dict[str, Any]) -> None:
+        """Apply interface/CLI changes only after the same managed checks used at session load."""
+        policy = _managed.load()
+        _managed.check_environment()
+        if policy is not None:
+            _managed.enforce_session(policy, overrides)
+            allowed = _managed.effective_model(policy, {}, overrides.get("model") or self.cfg.get("model"))
+            overrides = {**overrides, **allowed}
+        self.cfg.update(overrides)
+
     def switch_api(self, model: str, provider: str, **settings: Any) -> None:
         """Interactive, between turns: move the session to another API (a /model pick of a model that another API
         serves, e.g. Claude after GPT through one gateway). transcript.json is converted to that API's format, earlier
         reasoning is left out (it only verifies for the model that wrote it), and the model is told."""
+        policy = _managed.load()
+        _managed.check_environment()
+        if policy is not None:
+            requested = {**settings, "model": model, "provider": provider}
+            _managed.enforce_session(policy, requested)
+            allowed = _managed.effective_model(policy, {}, model)
+            if provider != allowed["provider"]:
+                raise _managed.ManagedError("provider cannot override managed model policy")
+            settings = {**settings, **allowed}
+            model, provider = allowed["model"], allowed["provider"]
         self.load_transcript_if_edited(when="between turns")
         old = self.provider.name
         items = _providers.convert(_images.capture(self), old, provider)
@@ -1117,6 +1160,9 @@ class Agent:
         if self.provider.name == _providers.COPILOT:
             return None, "copilot"
         mode = str(self.cfg.get("auth") or "auto")
+        if mode == "entra-broker":
+            raise _managed.ManagedError(
+                "managed broker credentials are not implemented; no static key fallback is allowed")
         if mode == "google":
             return _auth.google_token(force_refresh), "google"
         if plan_signs(self.cfg):
@@ -1285,6 +1331,9 @@ class Agent:
         selected = next((m for m in models if m not in tried), None)
         if selected is None:
             return False
+        policy = _managed.load()
+        if policy is not None and selected not in policy["model"]["allowed_models"]:
+            raise _managed.ManagedError("model fallback is not allowed by managed policy")
         tried.add(selected)
         self.cfg["model"] = selected
         # Earlier provider-specific reasoning is not transferable to another model; retain it on disk.

@@ -64,8 +64,9 @@ not enforce anything.
 - `prototype/policy.py`: standard-library strict JSON/schema validation, canonical HTTPS origin checks, exact model
   and MCP server/tool allowlist lookup, explicit private-IP gateway support, loopback callback validation, a
   process-local token broker with expiry and clearing, and manifest-limited cleanup.
-- `prototype/managed_config.py`: a **synthetic, not yet runtime-connected** effective-config resolver. Machine policy
-  is the only source of model endpoints/protocol/audience, broker auth, MCP URLs/audiences, and tool grants. It checks
+- `prototype/managed_config.py`: the original **synthetic** effective-config resolver, retained as a design contract.
+  A separate opt-in runtime implementation now exists in `src/freehand/runtime/managed.py`; see the enforcement note
+  below. The synthetic resolver checks
   user config, environment, CLI overrides, saved `model_config` profiles, and resumed snapshots independently;
   unknown fields fail closed. Users can select an allowed model, retain explicitly safe preferences, and narrow MCP
   tools, but cannot add endpoints, profiles, gateways, credentials, headers, proxies, stdio commands, or tools.
@@ -108,10 +109,13 @@ parent handling on Linux. Windows junctions, ACLs, locked files, and actual NSIS
    now cover `.exe`/onedir discovery and direct launch arguments, but a real Windows build must still verify CA
    handling, process shutdown, updater behavior, the bundled `--version`, local UI, and synthetic provider tests. Do
    not publish this spike or activate the inert NSIS fragment without that evidence.
-3. **Managed configuration enforcement:** connect the synthetic resolver contracts to a trusted startup policy loader
-   and effective-config boundary covering new and resumed sessions, saved connections, environment/CLI overrides,
-   model discovery, and MCP creation. Deny startup or managed operations on missing/invalid/untrusted policy; test
-   user modification and downgrade attempts. Keep the ordinary unmanaged product behavior separate and explicit.
+3. **Managed configuration enforcement:** an opt-in runtime slice now loads `FREEHAND_MANAGED_POLICY` and enforces
+   exact model/MCP routes at new-session creation, agent resume, live overrides, atomic config updates, settings
+   writes, model fallback, MCP transport construction, tool listing, and tool calls. Managed HTTP/WebSocket transports
+   ignore environment proxies and reject executable/auth/CA overrides. This is still a **synthetic policy file**, not
+   a trusted machine-policy loader: ACL/signature/owner verification, policy rollback, real identity, and production
+   deployment remain future work. Connect that trusted loader and test downgrade/tamper attempts on Windows; keep
+   ordinary unmanaged behavior separate and explicit.
 4. **Identity broker:** replace the synthetic acquisition callback with WAM/MSAL first, or PKCE only by approved
    decision. Validate issuer, tenant, audience, signature/claims, expiry, subject, nonce/state, and redirect. Bind
    tokens to the interactive user; prevent account switching mid-session. Test two users, wrong tenant/audience,
@@ -205,6 +209,8 @@ python3 -m pytest -q tests/test_windows_distribution.py tests/test_packaging.py 
 ```
 
 No real model/MCP API, Entra login, cloud read/write, installer build, push, or employee deployment is part of this
-prototype. The managed resolver and broker are not imported by Freehand runtime code; the managed launcher flag does
-not validate machine policy. See the North Star receipt for exact checks, known baseline test limitations, and
-unresolved decisions.
+prototype. The external managed resolver and broker remain synthetic; the separate runtime policy module is connected
+to the enforcement points described above, but `entra-broker` credentials intentionally fail closed because no real
+broker exists. The managed launcher flag and runtime policy variable do not validate machine-policy ownership,
+ACLs, or signatures. See the North Star receipt for exact checks, known baseline test limitations, and unresolved
+decisions.

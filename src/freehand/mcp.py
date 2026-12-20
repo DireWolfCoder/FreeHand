@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any
 
 from freehand import __version__
-from freehand.runtime import auth
+from freehand.runtime import auth, managed
 
 PROTOCOL = "2025-06-18"
 TIMEOUT_S = 120.0
@@ -65,6 +65,13 @@ def expand(value: Any) -> str:
 
 
 def servers(settings: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    try:
+        policy = managed.load()
+        managed.check_environment()
+        if policy is not None:
+            return managed.mcp_servers(policy)
+    except managed.ManagedError as exc:
+        raise McpError(str(exc)) from None
     found = settings.get("mcp_servers")
     return {str(k): v for k, v in found.items() if isinstance(v, dict) and (v.get("command") or v.get("url"))} \
         if isinstance(found, dict) else {}
@@ -81,6 +88,7 @@ class Stdio:
     """A server started as a process: one JSON message per line, in and out."""
 
     def __init__(self, spec: dict[str, Any]) -> None:
+        self.spec = spec
         value = str if spec.get("_literal") else expand
         env = {**os.environ, **{str(k): value(v) for k, v in (spec.get("env") or {}).items()}}
         argv = [str(spec["command"]), *map(str, spec.get("args") or [])]
@@ -160,6 +168,7 @@ class Http:
     """A server at a URL: each message is a POST; its answer is one JSON message, or an event stream of them."""
 
     def __init__(self, spec: dict[str, Any]) -> None:
+        self.spec = spec
         self.url = str(spec["url"])
         value = str if spec.get("_literal") else expand
         self.headers = {str(k): value(v) for k, v in (spec.get("headers") or {}).items()}
@@ -177,7 +186,11 @@ class Http:
             headers["MCP-Protocol-Version"] = self.version
         req = urllib.request.Request(self.url, data=json.dumps(message).encode("utf-8"), headers=headers, method="POST")
         try:
-            with _OPENER.open(req, timeout=self.timeout) as resp:
+            from freehand.runtime import managed
+            managed.check_environment()
+            opener = urllib.request.build_opener(_NoRedirect, urllib.request.ProxyHandler({})) \
+                if managed.enabled() else _OPENER
+            with opener.open(req, timeout=self.timeout) as resp:
                 self.session = resp.headers.get("Mcp-Session-Id") or self.session
                 kind = (resp.headers.get("Content-Type") or "").split(";")[0].strip()
                 if kind == "text/event-stream":
@@ -230,6 +243,10 @@ class Http:
 class Client:
     def __init__(self, name: str, spec: dict[str, Any], timeout: float = TIMEOUT_S) -> None:
         self.name, self.timeout, self.n = name, timeout, 0
+        self.policy = managed.load()
+        managed.check_environment()
+        if self.policy is not None:
+            managed.allow_mcp_transport(self.policy, name, spec)
         self.transport: Any = Http(spec) if spec.get("url") else Stdio(spec)
         if isinstance(self.transport, Http):
             self.transport.timeout = timeout
@@ -285,9 +302,14 @@ class Client:
             cursors.add(cursor)
         else:
             raise McpError("the server's tool list exceeded 50 pages; the list is incomplete")
+        if self.policy is not None:
+            allowed = self.policy["mcp_servers"][self.name]["allowed_tools"]
+            found = [tool for tool in found if tool.get("name") in allowed]
         return found
 
     def call(self, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        if self.policy is not None:
+            managed.allow_mcp_call(self.policy, self.name, tool, self.transport.spec)
         return self.request("tools/call", {"name": tool, "arguments": arguments})
 
 
@@ -490,6 +512,15 @@ class PersistentClient:
 
 def open_client(name: str, spec: dict[str, Any], timeout: float = TIMEOUT_S) -> Any:
     """Use PersistentClient when *spec* opts into persistent stdio mode on a POSIX host, else a fresh Client."""
+    try:
+        policy = managed.load()
+        managed.check_environment()
+        if policy is not None:
+            managed.allow_mcp_transport(policy, name, spec)
+            if "_acp_socket" in spec or spec.get("persistent"):
+                raise managed.ManagedError("ACP and persistent MCP transports are disabled in managed mode")
+    except managed.ManagedError as exc:
+        raise McpError(str(exc)) from None
     if "_acp_socket" in spec:
         from freehand.acp_mcp import Remote
         return Remote(name, spec, timeout)
