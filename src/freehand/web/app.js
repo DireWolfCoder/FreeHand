@@ -7540,9 +7540,34 @@ input.addEventListener("keydown", (event) => {
     revealLastLine();
   }
 });
+function copiedLink(data) {
+  if (!data?.types.includes("text/html") || data.files.length) return "";
+  const text = data.getData("text/plain").trim();
+  if (!text || text.includes("\n") || text.includes("\r")) return "";
+  const html = data.getData("text/html");
+  const page = new DOMParser().parseFromString(html, "text/html");
+  const links = [...page.querySelectorAll("a[href]")];
+  if (links.length !== 1 || links[0].textContent.trim() !== text || page.body.textContent.trim() !== text) {
+    return "";
+  }
+  const url = links[0].getAttribute("href");
+  return /^(https?|mailto):/i.test(url) && url !== text ? url : "";
+}
+
 input.addEventListener("paste", (event) => {
-  const files = [...(event.clipboardData?.files || [])];
-  if (files.length) { event.preventDefault(); attach(files); }
+  const data = event.clipboardData;
+  const files = [...(data?.files || [])];
+  if (files.length) { event.preventDefault(); attach(files); return; }
+  const url = copiedLink(data);
+  if (!url) return;
+  // A copied link often carries its label as text/plain: keep the address visible in the editable draft.
+  event.preventDefault();
+  // Use the editing command so the ordinary input handler saves the draft and native undo still works.
+  if (!document.execCommand("insertText", false, url)) {
+    const start = input.selectionStart;
+    setInput(input.value.slice(0, start) + url + input.value.slice(input.selectionEnd), start + url.length);
+    grow();
+  }
 });
 input.addEventListener("blur", () => setTimeout(hidePopup, 150));
 $("attach").addEventListener("click", () => $("file").click());
