@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sys
 
 import pytest
 
@@ -72,7 +73,7 @@ def test_pasting_copied_links_shows_urls_without_changing_other_rich_text(page):
         assert result["prevented"] is False, (html, result)
 
 
-def test_ctrl_v_pastes_the_copied_link_address_and_saves_the_draft(page):
+def test_paste_shortcut_inserts_the_copied_link_address_and_saves_the_draft(page):
     page.call("Browser.grantPermissions", {"origin": page.eval("location.origin"),
                "permissions": ["clipboardReadWrite", "clipboardSanitizedWrite"]})
     page.call("Page.bringToFront")
@@ -88,7 +89,13 @@ def test_ctrl_v_pastes_the_copied_link_address_and_saves_the_draft(page):
     })()""")
     assert written
     page.eval("setInput(''); input.focus()")
-    ui.key(page, "v", modifiers=2)
+    if sys.platform == "darwin":
+        # DevTools key events bypass macOS menu shortcuts, so include the native editing command for Cmd+V.
+        key = {"key": "v", "code": "KeyV", "windowsVirtualKeyCode": 86, "modifiers": 4}
+        page.call("Input.dispatchKeyEvent", {**key, "type": "rawKeyDown", "commands": ["Paste"]})
+        page.call("Input.dispatchKeyEvent", {**key, "type": "keyUp"})
+    else:
+        ui.key(page, "v", modifiers=2)
     page.wait_for("input.value === 'https://example.com/keyboard'")
     page.wait_for("JSON.parse(localStorage.getItem('freehand.drafts') || '{}')[draftKey()] === "
                   "'https://example.com/keyboard'")
