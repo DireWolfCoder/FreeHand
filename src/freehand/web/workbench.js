@@ -908,11 +908,23 @@
       // Cards are kept by conversation and changed in place as the list is fetched again, so a clock keeps
       // running, a button pressed keeps its state, and a card that leaves the tab folds away instead of vanishing.
       let filter = "running", first = true, items = [];
+      const pageSize = 50;
+      let limit = pageSize;
       const cards = new Map(), list = el("div", "act-list"), tabs = el("div", "wb-tabs act-tabs");
       const bar = el("div", "act-bar"), all = el("button", "btn act-all", tr("Mark all reviewed"));
+      const more = button(tr("More…"), () => {
+        const matches = items.filter(tests[filter]);
+        for (const s of matches.slice(limit, limit + pageSize)) {
+          const card = make(s);
+          cards.set(s.id, card);
+          fill(card, s);
+          list.append(card);
+        }
+        limit += pageSize;
+        more.hidden = matches.length <= limit;
+      }, "act-more");
       all.type = "button";
       bar.append(tabs, all);
-      body.replaceChildren(bar, list);
       const reviewedAt = (s) => (s.id in seen ? seen[s.id] : s.seen || 0);
       const unread = (s) => !s.busy && s.updated > reviewedAt(s) + 1;
       const failed = (s) => !s.busy && ["error", "failed", "interrupted"].includes(s.status);
@@ -951,12 +963,12 @@
         for (const id of ids) if (cards.get(id) && !tests[filter](items.find((s) => s.id === id) || {})) {
           leave(cards.get(id)); cards.delete(id);
         }
-        drawTabs();
+        draw();
         toast(ids.length === 1 ? tr("Marked as reviewed")
           : tr("$1 marked as reviewed", ids.length), [tr("Undo"), () => {
           for (const [id, at] of before) unmarkSeen(id, at);
           drawSessions();
-          load().catch(() => {});
+          draw();
         }]);
       };
       const make = (s) => {
@@ -1064,11 +1076,14 @@
         if (first || (filter === "answers" && !answers)) {
           filter = answers ? "answers" : !items.some(tests.running) && items.some(unread) ? "unread" : "running";
         }
+        if (first) body.replaceChildren(bar, list, more);
         first = false;
         draw();
       };
       const draw = () => {
-        const shown = items.filter(tests[filter]);
+        const matches = items.filter(tests[filter]);
+        const shown = matches.slice(0, limit);
+        more.hidden = matches.length <= limit;
         const ids = new Set(shown.map((s) => s.id));
         for (const [id, card] of cards) if (!ids.has(id)) { leave(card); cards.delete(id); }
         let at = null;                                  // in the order of the list, new ones in their place
@@ -1092,19 +1107,38 @@
         tab.addEventListener("click", () => {
           if (filter === key) return;
           filter = key;
+          limit = pageSize;
           for (const card of cards.values()) card.remove();
           cards.clear();
           list.replaceChildren();
-          load().catch(() => {});
+          draw();
         });
         tabs.append(tab);
       }
       all.addEventListener("click", () => review(items.filter(tests[filter]).map((s) => s.id)));
+      // The sidebar already knows about live work. Don't hold it back while other windows and history load.
+      const known = new Map();
+      for (const s of activityRows(view.overview)) {
+        const busy = rowBusy(s), question_count = liveRow(s) ? view.state.questions?.length : s.question_count;
+        if (busy || question_count) known.set(s.id, { ...s, busy, question_count });
+      }
+      if (known.size) {
+        const preview = el("div", "act-list");
+        const rows = [...known.values()];
+        filter = rows.some(tests.answers) ? "answers" : "running";
+        for (const s of rows.filter(tests[filter]).slice(0, pageSize)) {
+          const card = make(s);
+          fill(card, { ...s, since: s.asked, doing: { kind: "working" } });
+          preview.append(card);
+        }
+        body.prepend(preview);
+      }
       await load();
       if (!active(body)) return;
       // A sidebar review changes local state; don't wait for the next server poll to reflect it here.
       addEventListener("freehand-read-change", draw);
-      let tick = 0;
+      const problem = text("", "wb-error");
+      let tick = 0, refreshing = false;
       const timer = setInterval(() => {
         if (!active(body)) {
           removeEventListener("freehand-read-change", draw);
@@ -1115,7 +1149,14 @@
           const clockNode = card.querySelector(".act-clock");
           if (clockNode) clockNode.textContent = clock(Number(card.dataset.since));
         }
-        if (++tick % 3 === 0) load().catch(() => {});
+        if (++tick % 3 === 0 && !refreshing) {
+          refreshing = true;
+          load().then(() => problem.remove()).catch((error) => {
+            if (!active(body)) return;
+            problem.textContent = error.message;
+            bar.after(problem);
+          }).finally(() => { refreshing = false; });
+        }
       }, 1000);
     },
     async workspaces(body) {

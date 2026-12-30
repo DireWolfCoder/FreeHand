@@ -471,6 +471,86 @@ def test_activity_finds_questions_even_in_folded_and_pinned_conversations(client
         busy.busy = False
 
 
+def test_activity_waits_for_first_load_and_switches_tabs_without_another_request(client, chrome_page):
+    from test_no_project import record
+
+    sid = create(client)
+    record(client.hub.controller(sid).dir, "Check the documentation")
+    record(session.create(client.hub.cwd, interactive=False), "Automated report")
+    page = chrome_page
+    start(page, client, sid)
+    page.eval("""const originalFetch = window.fetch;
+        window.taskRequests = 0;
+        window.fetch = (url, ...args) => {
+            if (!String(url).includes('/workbench/tasks')) return originalFetch(url, ...args);
+            taskRequests++;
+            return new Promise(resolve => {
+                window.releaseTasks = () => resolve(originalFetch(url, ...args));
+                window.failTasks = () => resolve(new Response('{"error":"Unavailable"}', {status: 503}));
+            });
+        };
+        void freehandWorkbench.open('tasks')""")
+    page.wait_for("Boolean(window.releaseTasks)")
+    assert page.eval("document.querySelector('.workbench').innerText.trim()") == "Loading…"
+    # Drive the one-second Activity clock without depending on browser scheduling.
+    page.eval("""const interval = window.setInterval;
+        window.setInterval = (fn, ms, ...args) => {
+            if (ms !== 1000) return interval(fn, ms, ...args);
+            window.tickActivity = () => { fn(); fn(); fn(); };
+            window.setInterval = interval;
+            return 0;
+        };
+        void releaseTasks()""")
+    page.wait_for("Boolean(document.querySelector('.act-tabs .on'))")
+    assert page.eval("""document.querySelector('.act-tabs [data-filter=all]').click();
+        [...document.querySelectorAll('.act-card')].map(c => c.dataset.id)""") == [sid]
+    assert page.eval("taskRequests") == 1
+    assert page.eval("tickActivity(); tickActivity(); taskRequests") == 2
+    page.eval("void failTasks()")
+    page.wait_for("document.querySelector('.workbench .wb-error')?.innerText === 'Unavailable'")
+    assert page.eval("document.querySelector('.act-card').dataset.id") == sid
+    page.eval("tickActivity(); void releaseTasks()")
+    page.wait_for("taskRequests === 3 && !document.querySelector('.workbench .wb-error')")
+
+
+def test_activity_shows_known_work_before_history_and_expands_long_lists(client, chrome_page):
+    from test_no_project import record
+
+    page = chrome_page
+    sid = create(client)
+    record(client.hub.controller(sid).dir, "Focus")
+    run = client.hub.controller(create(client))
+    record(run.dir, "Running now", 2)
+    run.busy = True
+    try:
+        start(page, client, sid)
+        page.wait_for("document.querySelector('#inbox .running').textContent === '1'")
+        page.eval("""const fetchOriginal = window.fetch;
+            const historyRows = Array.from({length: 5000}, (_, i) => ({id: `job-${i}`, updated: 1,
+                busy: false, title: `Job ${i}`, seen: 2, status: 'done'}));
+            window.fetch = (url, ...args) => {
+                if (!String(url).includes('/workbench/tasks')) return fetchOriginal(url, ...args);
+                return new Promise(resolve => window.finishHistory = () => resolve(new Response(
+                    JSON.stringify({items: historyRows}))))
+            };
+            void freehandWorkbench.open('tasks')""")
+        page.wait_for("Boolean(window.finishHistory)")
+        assert page.eval("document.querySelector('.act-card .act-title')?.textContent") == "Running now"
+        page.eval("void finishHistory()")
+        page.wait_for("Boolean(document.querySelector('.act-empty'))")
+        page.eval("document.querySelector('.act-tabs [data-filter=all]').click()")
+        count = "document.querySelectorAll('.act-card').length"
+        first = page.eval(count)
+        assert 0 < first <= 100
+        page.eval("document.querySelector('.act-more').click()")
+        assert first < page.eval(count) <= 2 * first
+        page.eval("document.querySelector('.act-tabs [data-filter=running]').click()")
+        assert page.eval(count) == 0
+        assert page.eval("document.querySelector('.act-more').hidden")
+    finally:
+        run.busy = False
+
+
 def test_activity_shows_what_runs_and_reviewing_folds_cards_away_with_undo(client, chrome_page):
     import time
     from test_no_project import record
