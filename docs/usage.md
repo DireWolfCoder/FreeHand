@@ -100,7 +100,9 @@ sharing.
 | `/context` | open the model's editable transcript in `$EDITOR` |
 | `/skills` | the skills this folder's sessions are told about |
 | `/add-dir` | add a folder to this project's `@` file completion (optional path argument) |
-| `/remove-dir` | remove an additional folder from this project's `@` file completion (optional path argument) |
+| `/remove-dir` | remove a folder from `@` completion and revoke its file access (optional path argument) |
+| `/allow-dir` | allow file access to a folder for this project, or just this conversation without a project |
+| `/revoke-dir` | revoke file access without removing the folder from `@` completion (optional path argument) |
 | `/diff` | what the files changed since your last message (`/diff all`: the whole session; `/diff PATH` for one) |
 | `/undo` | restore the files to before one of your messages, one turn at a time |
 | `/copy` | copy the model's last reply as Markdown; `/copy N` the Nth from the end, `/copy code` a code block |
