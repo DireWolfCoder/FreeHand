@@ -20,8 +20,7 @@
     if (hint) hint.textContent = keys.new.replace("Mod+", MOD);
   };
   let selected = "files";
-  // Files on a project's start page can share the empty session the terminal creates. Keep one operation in flight so
-  // repeated clicks cannot create parallel conversations; other explicit session actions retain their own behavior.
+  // Only clicks on the same start page share a session. Leaving and returning invalidates even the same path.
   let openingFiles = null, workbenchRequest = 0;
   // a commit message being written outlives the Git panel being drawn again (a stage, an unstage, a refresh), one per
   // repository; it is let go once committed
@@ -257,11 +256,15 @@
       try {
         // openSession() closes the previous drawer, so finish creating and opening the session before drawing this one.
         // ensureSession(openSession's carry mode) keeps the start page's draft and attachments in the new conversation.
-        if (!openingFiles) openingFiles = ensureSession().finally(() => { openingFiles = null; });
-        if (!await openingFiles || request !== workbenchRequest) return;
+        if (openingFiles?.load !== sessionLoad) {
+          const pending = openingFiles = { load: sessionLoad, ready: ensureSession() };
+          const clear = () => { if (openingFiles === pending) openingFiles = null; };
+          pending.ready.then(clear, clear);
+        }
+        if (!await openingFiles.ready || request !== workbenchRequest) return;
         sid = view.session;
       } catch (error) {
-        toast(error.message);
+        if (request === workbenchRequest) toast(error.message);
         return;
       }
     }
