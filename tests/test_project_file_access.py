@@ -379,3 +379,37 @@ def test_project_file_access_dialog_in_real_browser(client, tmp_path, chrome_pag
     page.wait_for("document.getElementById('toasts').textContent.includes('File access revoked')")
     assert client.request(endpoint(sid, "file-preview", note))[0] == 404
     assert not page.exceptions
+
+
+def test_preview_offers_only_an_existing_search_folder_and_opens_after_consent(client, tmp_path, chrome_page):
+    shared = tmp_path / 'reference'
+    narrow = shared / 'notes'
+    narrow.mkdir(parents=True)
+    note = narrow / 'sample.md'
+    note.write_text('Project notes')
+    sid = conversation(client)
+    route = endpoint(sid, 'file-preview', note)
+    assert 'search_folder' not in client.request(route)[1]
+    add(client, shared)
+    add(client, narrow)
+    status, error = client.request(route)
+    assert status == 404 and error['search_folder'] == str(narrow)
+    assert 'search_folder' not in client.request(endpoint(sid, 'download', note))[1]
+    outside = tmp_path / 'private.md'
+    outside.write_text('Other notes')
+    link = narrow / 'link.md'
+    link.symlink_to(outside)
+    assert 'search_folder' not in client.request(endpoint(sid, 'file-preview', link))[1]
+    page = chrome_page
+    page.navigate(server.address(client.httpd, client.hub))
+    page.eval(f'openSession({json.dumps(sid)})')
+    page.wait_for('Boolean(view.session)')
+    page.eval(f'previewFile(view.session, {json.dumps(str(note))})')
+    page.wait_for("Boolean(document.querySelector('.allow-preview-folder'))")
+    assert page.eval("document.querySelector('.preview-unavailable .raw').textContent") == str(narrow)
+    assert client.request(route)[0] == 404
+    page.eval("document.querySelector('.allow-preview-folder').click()")
+    page.wait_for("activeFile?.data?.text === 'Project notes'")
+    assert session.file_access_directories(client.hub.cwd) == [narrow]
+    assert client.request(endpoint(sid, 'file-preview', link))[0] == 404
+    assert not page.exceptions

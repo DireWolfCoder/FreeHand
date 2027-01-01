@@ -2744,13 +2744,17 @@ const savePreviewScroll = () => {
 function refreshFile(tab) {
   if (tab.sid !== view.session) return;
   if (activeFile === tab) savePreviewScroll();
+  resetPreview(tab);
+  previewFile(tab.sid, tab.path);
+}
+function resetPreview(tab) {
   tab.panel?.remove();
   tab.panel = null;
   delete tab.data;
   delete tab.error;
+  delete tab.searchFolder;
   tab.requested = false;
   tab.loading = true;
-  previewFile(tab.sid, tab.path);
 }
 function previewIcon(name, label, action) {
   const button = el("button", "icon");
@@ -2782,7 +2786,11 @@ function previewFile(sid, path) {
   tab.requested = true;
   api(`/api/sessions/${sid}/file-preview?path=${encodeURIComponent(path)}`).then((data) => {
     tab.data = tab.info = data;
-  }).catch((err) => { tab.error = err.message; tab.info = err.file; }).finally(() => {
+  }).catch((err) => {
+    tab.error = err.message;
+    tab.info = err.file;
+    tab.searchFolder = err.search_folder;
+  }).finally(() => {
     tab.loading = false;
     if (view.session === sid && view.drawer === "files" && activeFile === tab) drawFilePreview();
   });
@@ -2917,6 +2925,30 @@ function drawFilePreview() {
       type.innerHTML = fileIcon(tab.path);
       empty.append(type, el("h3", "", "Preview unavailable"), el("p", "preview-error", tab.error));
       const actions = el("div", "preview-fallback-actions");
+      if (tab.searchFolder) {
+        const folder = tab.searchFolder;
+        empty.append(el("p", "preview-error raw", folder), el("p", "preview-error",
+          "Allow previews, downloads, images and file actions in this folder for all chats in this project. "
+          + "You can revoke access under File access."));
+        const allow = el("button", "btn allow-preview-folder", "Allow this folder for this project");
+        allow.type = "button";
+        allow.addEventListener("click", guard(async () => {
+          const current = () => activeFile === tab && tab.sid === view.session && view.drawer === "files"
+            && tab.searchFolder === folder && allow.isConnected;
+          if (!current() || allow.disabled) return;
+          allow.disabled = true;
+          try {
+            await api("/api/additional-directories", { session: tab.sid, path: folder, access: true });
+            // Retry the visible file without bringing a background tab to the front.
+            for (const other of fileTabs) {
+              if (other.sid !== tab.sid || other.searchFolder !== folder) continue;
+              if (other === activeFile && view.drawer === "files" && view.session === tab.sid) refreshFile(other);
+              else resetPreview(other);
+            }
+          } finally { allow.disabled = false; }
+        }));
+        actions.append(allow);
+      }
       if (tab.info?.can_open || tab.info?.can_browse) {
         const open = el("button", "btn", tab.info.can_browse ? "Open in browser" : "Open with default app");
         open.type = "button";

@@ -124,7 +124,7 @@ def file_location(path: Path) -> dict[str, str]:
             "reveal_label": "Show in Finder" if sys.platform == "darwin" else "Show in folder"}
 
 
-def linked_file(c: Controller, raw: str, *, purpose: Literal["access", "menu", "reveal"] = "access") -> Path:
+def linked_file(c: Controller, raw: str, *, purpose: Literal["access", "menu", "reveal", "preview"] = "access") -> Path:
     """Use the session's actual cwd (also for No project), never the server's launch directory.
 
     Resolve symlinks before checking the default roots, registered Git worktrees and explicit folder grants.
@@ -174,7 +174,8 @@ def _checked_reply_file(root: Path, path: Path) -> Path | None:
     return None
 
 
-def resolve_reply_file(c: Controller, source: Path, *, purpose: Literal["access", "menu", "reveal"] = "access",
+def resolve_reply_file(c: Controller, source: Path, *,
+                       purpose: Literal["access", "menu", "reveal", "preview"] = "access",
                        location: Path | None = None) -> Path:
     """Prefer the working directory, even when a reply image or document also exists in the session."""
     workdir = Path(c.agent.cfg.get("workdir") or c.cwd).expanduser().resolve()
@@ -211,6 +212,16 @@ def resolve_reply_file(c: Controller, source: Path, *, purpose: Literal["access"
                     break
         # Never reveal a symlink target or return file metadata for an external menu.
         extra = {"location": file_location(path)} if purpose == "menu" and path == location else {}
+        # Suggest only a folder the person already picked for @ search. Never infer a grant from a reply,
+        # expose a symlink target or test whether the external file exists. Prefer the narrowest folder.
+        if purpose == "preview" and path == location:
+            project = session.project_path(session.info(c.dir))
+            if project:
+                choices = {Path(item["path"]) for item in session.additional_folder_entries(Path(project))
+                           if not item["file_access"]}
+                match = next((parent for parent in path.parents if parent in choices and parent != parent.parent), None)
+                if match is not None:
+                    raise ApiError(404, "This folder is available for @ search only.", search_folder=str(match))
         raise ApiError(404, "This file is outside the session's working directory, its Git worktrees, "
                        "and the session or temporary directories.", **extra)
     raise ApiError(404, "This file no longer exists, or is not a regular file.")
@@ -1380,8 +1391,9 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, data, kind, {"Cache-Control": "no-store"})
         elif (len(parts) == 4 and parts[:2] == ["api", "sessions"]
               and parts[3] in ("file-info", "file-preview", "download")):
-            path = linked_file(hub.controller(parts[2]), query.get("path", ""),
-                               purpose="menu" if parts[3] == "file-info" else "access")
+            purpose: Literal["menu", "preview", "access"] = (
+                "menu" if parts[3] == "file-info" else "preview" if parts[3] == "file-preview" else "access")
+            path = linked_file(hub.controller(parts[2]), query.get("path", ""), purpose=purpose)
             if parts[3] == "file-info":
                 self.json(linked_file_info(path))
             elif parts[3] == "file-preview":
