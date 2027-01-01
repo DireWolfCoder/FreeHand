@@ -2,8 +2,9 @@
 
 Quitting the app (or closing its window) leaves the server, and every turn running in it, going; opening the app
 again finds the server through ~/.freehand/web.json and shows the same page. The server ends by itself once nothing
-has run in it and no page has been open for IDLE_S. A server of an older build is replaced when it is idle, and
-kept (and used) while it is working, so an update never cuts a running turn.
+has run in it and no page has been open for IDLE_S. A server of an older build, or one started with a different
+credential environment, is replaced when it is idle, and kept (and used) while it is working, so neither an update
+nor a changed key cuts a running turn.
 """
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -20,7 +22,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from freehand.runtime import auth, pylaunch
+from freehand.runtime import auth, osutil, pylaunch
 
 # a server with nothing running and no page open this long ends (FREEHAND_WEB_IDLE_S: for tests)
 IDLE_S = float(os.environ.get("FREEHAND_WEB_IDLE_S") or 600)
@@ -48,9 +50,35 @@ def build_id() -> str:
     return h.hexdigest()[:16]
 
 
+# Variables whose values can change which account or service a running model call uses. The desktop app's launch
+# can supply these from the login shell; a server started before that must not be reused with the old values.
+_CREDENTIAL_NAME = re.compile(r"(?:^|_)(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|CREDENTIALS)(?:_|$)", re.I)
+_CREDENTIAL_NAMES = {"AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"}
+
+
+def credential_digest(env: dict[str, str] | None = None) -> str:
+    """A short digest of credential-bearing environment values, never the values themselves."""
+    source = os.environ if env is None else env
+    h = hashlib.sha256()
+    for name in sorted(source):
+        if _CREDENTIAL_NAME.search(name) or name.upper() in _CREDENTIAL_NAMES:
+            h.update(name.encode("utf-8", "surrogatepass"))
+            h.update(b"=")
+            h.update(str(source[name]).encode("utf-8", "surrogatepass"))
+            h.update(b"\0")
+    return h.hexdigest()[:16]
+
+
+def service_id() -> str:
+    """The build plus the credentials its environment carries: either changing needs a fresh service."""
+    if os.environ.get("FREEHAND_WEB_BUILD"):          # tests choose the whole identity
+        return os.environ["FREEHAND_WEB_BUILD"]
+    return f"{build_id()}:{credential_digest()}"
+
+
 def read_state() -> dict[str, Any] | None:
     try:
-        state = json.loads(state_path().read_text(encoding="utf-8"))
+        state = json.loads(osutil.read_text(state_path()))
         return state if isinstance(state, dict) and state.get("url") and state.get("token") else None
     except (FileNotFoundError, ValueError):
         return None
@@ -77,7 +105,7 @@ def ensure(cwd: Path) -> dict[str, Any]:
     """The address of a background server of this build, started when there is none. {"url", "version", "reused",
     "stale"}: stale when an older build is kept because something is running in it."""
     from freehand import __version__
-    build = build_id()
+    build = service_id()
     state = read_state()
     answer = ping(state) if state else None
     if answer is not None:
@@ -87,7 +115,7 @@ def ensure(cwd: Path) -> dict[str, Any]:
             return {"url": state["url"], "version": answer.get("version"), "reused": True, "stale": True}
         # Older servers can exit before the shutdown response finishes arriving.
         try:                                              # idle and out of date: replaced
-            _call(state, "/api/shutdown", {})
+            _call(state, "/api/shutdown", {"only_if_idle": True})
         except urllib.error.HTTPError as exc:
             if exc.code != 409:
                 raise
@@ -102,18 +130,26 @@ def ensure(cwd: Path) -> dict[str, Any]:
     log_path = auth.home() / "web.log"
     try:
         if log_path.exists() and log_path.stat().st_size > 5_000_000:
-            os.replace(log_path, auth.home() / "web.log.1")
+            osutil.replace(log_path, auth.home() / "web.log.1")
     except OSError:
         pass
     log_fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     with os.fdopen(log_fd, "ab") as log:
         command = ([sys.executable, "web", "--daemon"] if getattr(sys, "frozen", False)
                    else pylaunch.module_command("freehand", "web", "--daemon"))
-        subprocess.Popen(command, cwd=str(cwd), stdin=subprocess.DEVNULL, env=pylaunch.child_env(),
-                         stdout=log, stderr=log, start_new_session=True)   # its own session: it outlives the app
-    end = time.time() + START_TIMEOUT_S
-    while time.time() < end:
-        state = read_state()
+        osutil.popen_detached(command, cwd=str(cwd), stdin=subprocess.DEVNULL, env=pylaunch.child_env(),
+                              stdout=log, stderr=log)
+    end = time.monotonic() + START_TIMEOUT_S
+    while time.monotonic() < end:
+        try:
+            state = read_state()
+        except PermissionError:
+            # On Windows a retiring server can still hold the state file. Only wait after launch:
+            # an inaccessible file before launch must never be taken as permission to start another server.
+            if not osutil.WINDOWS or time.monotonic() + 0.1 >= end:
+                raise
+            time.sleep(0.1)
+            continue
         if state and state.get("build") == build and ping(state) is not None:
             return {"url": state["url"], "version": __version__, "reused": False, "stale": False}
         time.sleep(0.1)
@@ -127,11 +163,39 @@ def ensure(cwd: Path) -> dict[str, Any]:
     raise RuntimeError(f"the background server did not start; see {log_path}{detail}")
 
 
+def _remove_own_state(path: Path, tmp: Path) -> None:
+    for attempt in range(40):
+        current = read_state()
+        if not current or current.get("pid") != os.getpid():
+            return
+        if not osutil.WINDOWS:
+            path.unlink(missing_ok=True)
+            return
+        # An open handle can leave a deleted name inaccessible on Windows. Retire the published name
+        # before unlinking. If a reader blocked the rename, recheck ownership before trying again.
+        try:
+            path.replace(tmp)
+        except FileNotFoundError:
+            return
+        except PermissionError:
+            if attempt == 39:
+                raise
+            time.sleep(0.025)
+        else:
+            tmp.unlink(missing_ok=True)
+            return
+
+
 def serve(cwd: Path) -> int:
     """Run as the background server: say where in web.json (readable by this account only), end when idle."""
     from freehand import __version__, server
+    if os.name == "nt":
+        # CREATE_NEW_PROCESS_GROUP disables Ctrl+C for the daemon and its children. The daemon already has its
+        # own hidden console; restore Ctrl+C before starting interactive shells in their own pseudo consoles.
+        import ctypes
+        ctypes.windll.kernel32.SetConsoleCtrlHandler(None, False)
     httpd, hub = server.make_server(cwd, 0)
-    build = build_id()
+    build = service_id()
     hub.build = build
     state = {"url": server.address(httpd, hub), "token": hub.token, "pid": os.getpid(), "build": build,
              "version": __version__, "started": time.time()}
@@ -143,7 +207,7 @@ def serve(cwd: Path) -> int:
         f.write(json.dumps(state))
         f.flush()
         os.fsync(f.fileno())
-    os.replace(tmp, path)
+    osutil.replace(tmp, path)
     os.chmod(path, 0o600)
 
     def watch() -> None:
@@ -165,7 +229,5 @@ def serve(cwd: Path) -> int:
             if c.worker:
                 c.worker.join(15)
         httpd.server_close()
-        current = read_state()
-        if current and current.get("pid") == os.getpid():
-            path.unlink(missing_ok=True)
+        _remove_own_state(path, tmp)
     return 0

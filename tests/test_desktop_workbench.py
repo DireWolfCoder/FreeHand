@@ -19,7 +19,7 @@ def test_desktop_source_ui_and_cli_selection():
     assert result.stdout == "ok\n"
 
 
-@pytest.mark.parametrize("script", ["desktop_recovery.js", "desktop_service.js"])
+@pytest.mark.parametrize("script", ["desktop_recovery.js", "desktop_service.js", "desktop_shellenv.js"])
 def test_desktop_service_recovery(script):
     node = shutil.which("node")
     if not node:
@@ -38,8 +38,8 @@ def test_packaging_includes_cli_and_signed_release_configuration():
     assert data["build"]["mac"].get("identity") != "-"
     assert data["dependencies"]["electron-updater"]
     assert "bundle:cli" in data["scripts"]["dist"]
-    source = (ROOT / "desktop" / "main.js").read_text()
-    assert source.index('"freehand", "freehand"') < source.index('const dirs =')
+    source = (ROOT / "desktop" / "main.js").read_text(encoding="utf-8")
+    assert source.index('"freehand", cli)') < source.index('const dirs =')
     updates = (ROOT / "desktop" / "updates.js").read_text()
     assert "updates.js" in data["build"]["files"]
     assert 'autoUpdater.autoDownload = false' in updates
@@ -50,7 +50,7 @@ def test_packaging_includes_cli_and_signed_release_configuration():
 
 
 def test_the_window_appears_with_its_first_frame_not_as_an_empty_window_before_it():
-    main = (ROOT / "desktop/main.js").read_text()
+    main = (ROOT / "desktop/main.js").read_text(encoding="utf-8")
     assert "show: false" in main and 'win.once("ready-to-show", reveal)' in main
     assert 'once("did-fail-load", reveal)' in main               # a page that failed still gets its window
     assert "nativeTheme?.shouldUseDarkColors" in main            # and its colour until then is the system's

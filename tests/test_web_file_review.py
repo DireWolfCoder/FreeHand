@@ -270,7 +270,10 @@ def test_file_matrix_previews_menus_downloads_copy_and_finder(review, launches, 
         page.wait_for('copiedPath === ' + json.dumps(str(folder / name)))
         right_click(page, selector)
         menu_item(page, 'Download')
-        wait_until(lambda: (downloads / name).exists(), what=f'{name} download')
+        # Chrome can create an empty destination before it finishes writing the download.
+        target = downloads / name
+        expected_size = (folder / name).stat().st_size
+        wait_until(lambda: target.exists() and target.stat().st_size == expected_size, what=f'{name} download')
         assert (downloads / name).read_bytes() == (folder / name).read_bytes()
         right_click(page, selector)
         menu_item(page, 'Show in Finder')
@@ -296,7 +299,7 @@ def test_html_source_refresh_tabs_browser_actions_and_mobile(review, launches):
     click(page, selector)
     assert page.eval('activeFile.panel.querySelector("iframe") === originalFrame')
     (folder / 'assets' / 'data.json').write_text('{"ready":false}')
-    page.eval("showEvent({type:'changes', files:[{path:'review/index.html', added:1, deleted:1}]})")
+    click(page, '.preview-tools [aria-label="Refresh"]')
     page.wait_for('previewChecks.length === 3')
     assert page.eval('previewChecks[2].ready') is False
     for entry in ('toolbar', 'link', 'tab', 'more'):

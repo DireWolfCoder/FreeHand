@@ -32,12 +32,14 @@ add model tools, change messages, or introduce automatic agent workflows.
   the browser's page/zoom/print controls. The folder icon returns to the file browser.
 - Text/code use escaped source; Markdown can switch between
   **Source** and **Rendered**; PNG, JPEG, GIF and WebP use the existing image endpoint. HTML and SVG never run.
-- Preview tabs preserve their individual view, source/rendered mode and scroll position. Arrow keys move between
-  tabs. A visible preview checks its file version and rereads automatically when it changes, including during a turn;
-  a background tab refreshes when revisited. Closing a tab does not delete the file. At most twelve previews are kept.
+- Preview tabs preserve their individual view and scroll position. Arrow keys move between tabs. The visible preview
+  checks for changes every 1.5 seconds and when you return to the browser. **Refresh** still works manually.
+  Closing a tab does not delete the file. At most twelve previews are kept in page memory.
 - Text previews accept UTF-8 up to 2 MB; image file previews are limited to 4 MB. Unsupported documents,
   binary data, unreadable files and oversized files show an explanation. Use native open or download instead.
-  The API retains the session working-directory, session-directory and temporary-directory boundaries.
+  Preview, download and opening in an app are limited to the working directory, its registered Git worktrees,
+  the session directory and temporary directories. For direct absolute links to other local files, the menu offers
+  only **Show in Finder** / **Show in folder** and **Copy path**.
 - Each fenced code block has independent wrap and copy controls. Wrapping does not alter what is copied or sent.
   Copy feedback appears on the clicked control, including message copy buttons.
 
@@ -134,11 +136,13 @@ add model tools, change messages, or introduce automatic agent workflows.
 - The model picker shows one connection at a time. Star a model or press Cmd/Ctrl-D on the highlighted row to
   pin it to **Favorites** for that connection. Each model appears once. Removing its star restores it to its
   original position. Without favorites, the list has no section headings.
-- Before starting a conversation, use the connection menu above the search field to browse another saved
-  connection. Browsing does not change the default. Search across connections by model, connection or source;
-  clearing the search returns to the list. Inside a conversation only its own connection is available.
-- Picking a model on another connection makes that connection the default for new conversations, just like
-  **Make default** in Settings. If the connection has no default model yet, the pick also sets that model.
+- Use the connection menu above the search field to browse another saved connection. Browsing changes nothing.
+  Search across connections by model, connection or source; clearing the search returns to the list.
+- Before starting a conversation, picking a model on another connection makes that connection the default for new
+  conversations, just like **Make default** in Settings. If the connection has no default model yet, the pick
+  also sets that model.
+- Inside a conversation, picking a model on another connection moves that conversation there and leaves the
+  default alone. While the model works, the move waits for the turn to end.
   Click a model and adjust its reasoning effort without closing the picker. Changes apply immediately. Click
   outside, click the model chip again or press Esc to dismiss. With the search field focused, use the arrow keys
   and Enter to choose and close in one step. You can also type a custom model ID.
