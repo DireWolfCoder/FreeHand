@@ -6054,8 +6054,8 @@ const COMMANDS = [
   ["/skills", "the skills a session here is told about", () => openSettings("skills")],
   ["/add-dir", "add a folder to @ file completion", (arg) => additionalDirectories("add", arg)],
   ["/remove-dir", "remove an additional folder from @ file completion", (arg) => additionalDirectories("remove", arg)],
-  ["/allow-dir", "allow or revoke file access for an additional folder", () => additionalDirectories("manage")],
-  ["/revoke-dir", "revoke file access for a folder", () => additionalDirectories("manage")],
+  ["/allow-dir", "allow file access for a folder", (arg) => additionalDirectories("allow", arg)],
+  ["/revoke-dir", "revoke file access for a folder", (arg) => additionalDirectories("revoke", arg)],
   ["/login", "sign in, or add an API key", () => openSettings("account")],
   ["/settings", "theme, notifications and the rest", () => openSettings("defaults")],
   ["/help", "keys and commands", () => help()],
@@ -8284,6 +8284,21 @@ const additionalDirectories = guard(async (action, raw = "") => {
     refreshFileAccess(folder);
     return toast("Additional folder removed and file access revoked");
   }
+  async function changeAccess(path, grant) {
+    const scope = noProject ? "this conversation" : "this project's conversations";
+    const ok = await confirmDialog(grant ? "Allow file access" : "Revoke file access",
+      `${grant ? "Allow" : "Stop"} previews, downloads, images and file actions for this folder in ${scope}?`,
+      grant ? "Allow access" : "Revoke access", { extra: el("p", "raw", path) });
+    if (!ok) return;
+    await api("/api/additional-directories", { ...location, path, remove: false, access: grant });
+    refreshFileAccess(path);
+    if (!grant) return toast("File access revoked");
+    toast(noProject ? "File access allowed for this conversation" : "File access allowed across this project");
+  }
+  if (action === "allow" || action === "revoke") {
+    if (raw.trim()) return changeAccess(raw.trim(), action === "allow");
+    action = "manage";
+  }
   if (action === "manage" || action === "access") {
     const { folders = [] } = await api(`/api/additional-directories?${query}&details=1`);
     if (noProject) {
@@ -8309,14 +8324,7 @@ const additionalDirectories = guard(async (action, raw = "") => {
       if (picked === null) return;
       if (picked) {
         const enabled = folders.find((folder) => folder.path === picked)?.file_access;
-        const allow = await confirmDialog(enabled ? "Revoke file access" : "Allow file access",
-          enabled ? "Stop previews, downloads, images and file actions in this folder immediately?"
-            : "Allow previews, downloads, images and file actions in this folder across this project's conversations?",
-          enabled ? "Revoke access" : "Allow access");
-        if (!allow) return;
-        await api("/api/additional-directories", { ...location, path: picked, remove: false, access: !enabled });
-        refreshFileAccess(picked);
-        return toast(enabled ? "File access revoked" : "File access allowed across this project");
+        return changeAccess(picked, !enabled);
       }
     }
     const adding = !noProject;

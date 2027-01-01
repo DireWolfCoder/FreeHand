@@ -413,3 +413,45 @@ def test_preview_offers_only_an_existing_search_folder_and_opens_after_consent(c
     assert session.file_access_directories(client.hub.cwd) == [narrow]
     assert client.request(endpoint(sid, 'file-preview', link))[0] == 404
     assert not page.exceptions
+
+
+def test_named_folder_commands_confirm_only_requested_action(client, chrome_page, tmp_path):
+    from browser_ui import click, key
+
+    shared = tmp_path / 'Shared folder'
+    shared.mkdir()
+    note = shared / 'sales.md'
+    note.write_text('Sales')
+    sid = conversation(client)
+    add(client, shared)
+    access(client, shared, True)
+    page = chrome_page
+    page.navigate(server.address(client.httpd, client.hub))
+    page.eval(f'openSession({json.dumps(sid)})')
+    page.wait_for('Boolean(view.state)')
+
+    def command(verb, confirm):
+        click(page, '#input')
+        page.call('Input.insertText', {'text': f'/{verb}-dir {shared}'})
+        key(page, 'Enter')
+        page.wait_for("!!document.querySelector('dialog[open]')")
+        assert str(shared) in page.eval("document.querySelector('dialog[open]').innerText")
+        label = verb.capitalize() + ' access'
+        buttons = "[...document.querySelectorAll('dialog[open] button')]"
+        assert page.eval(f"{buttons}.map(b => b.textContent)").count(label) == 1
+        if confirm:
+            page.eval(f"{buttons}.find(b => b.textContent === '{label}').click()")
+        else:
+            key(page, 'Escape')
+        page.wait_for("!document.querySelector('dialog[open]')")
+
+    url = endpoint(sid, 'file-preview', note)
+    command('revoke', False)
+    assert client.request(url)[0] == 200
+    command('revoke', True)
+    page.wait_for("$('toasts').textContent.includes('File access revoked')")
+    assert client.request(url)[0] == 404
+    command('allow', True)
+    page.wait_for("$('toasts').textContent.includes('allowed across this project')")
+    assert client.request(url)[0] == 200
+    assert not page.exceptions
