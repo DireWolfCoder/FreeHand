@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from freehand import session, stats
+from freehand import session, stats, ui
 from freehand.runtime import agent, auth, providers
 
 
@@ -77,6 +77,30 @@ def test_a_start_syncs_the_catalog_and_prices_a_model_this_release_does_not_know
     assert session.models_stale()
 
 
+def test_gateway_prefix_uses_synced_prices_for_calls_stats_and_picker(catalog, tmp_path):
+    assert run_sync() is not None
+    model = "gw-prod-new-model"
+    a = agent.Agent(tmp_path / "session")
+    a.cfg.update(model=model, pricing_per_token=None)
+    a.account({"usage": {"input_tokens": 300_000, "output_tokens": 1_000}})
+    assert a.meta["cost_known"] is True
+    assert a.meta["cost_usd"] == pytest.approx(300_000 * 16e-6 + 1_000 * 60e-6)
+    assert stats.estimate(model, 1_000, 0, 0, 0) == pytest.approx(0.008)
+    assert ui.standard_prices([model])[model] == ["$8", "$0.4", "$10", "$40"]
+
+
+def test_synced_price_prefers_exact_then_longest_hyphen_delimited_name(isolated_home):
+    models = {name: {"pricing": {"input": rate}} for name, rate in (
+        ("next-astra", 1e-6), ("gpt-next-astra", 2e-6), ("gw-gpt-next-astra", 3e-6))}
+    isolated_home.mkdir(exist_ok=True)
+    (isolated_home / "models.json").write_text(json.dumps({"models": models}))
+    assert agent.cached_pricing("gw-gpt-next-astra") == {"input": 3e-6}
+    assert agent.cached_pricing("team-prod-gpt-next-astra") == {"input": 2e-6}
+    assert agent.cached_pricing("router/team-GPT-next-astra:fast") == {"input": 2e-6}
+    assert agent.cached_pricing("team-othernext-astra") is None
+    assert agent.cached_pricing("team-gpt-next-astra-preview") is None
+
+
 def test_a_fresh_copy_is_not_read_again_and_a_days_old_one_is(catalog):
     assert run_sync() is not None
     assert run_sync() is None and len(catalog) == 1
@@ -109,3 +133,54 @@ def test_a_services_model_list_keeps_what_the_catalog_gave(catalog):
     assert cache["fetched"] > 0 and cache["catalog_synced"] > 0
     assert cache["models"]["new-model"]["pricing"]["input"] == pytest.approx(8e-6)
     assert run_sync() is None and len(catalog) == 1          # the list did not make the catalog look unread
+
+
+def test_opening_a_session_reuses_the_catalog_until_the_file_changes(tmp_path, isolated_home, monkeypatch):
+    path = isolated_home / "models.json"
+    path.parent.mkdir(exist_ok=True)
+    model = session.DEFAULT_MODEL
+    session.save_setting("api_base", "https://service.example/v1")
+
+    def catalog(window, effort):
+        return json.dumps({"catalog_synced": time.time(), "models": {model: {"context_window": window}},
+                           "efforts": {"service.example": {model: effort}}})
+
+    path.write_text(catalog(120000, "low"))
+    reads, read = [], session.osutil.read_text
+
+    def watch(file):
+        if file == path:
+            reads.append(file)
+        return read(file)
+
+    monkeypatch.setattr(session.osutil, "read_text", watch)
+    assert not session.catalog_due()
+    cfg = session.new_config(tmp_path, interactive=True)
+    assert cfg["context_window"] == 120000 and session.model_efforts(cfg) == ["low"]
+    assert reads == [path]
+    # Another process can replace the catalog while the server remains open.
+    replacement = path.with_suffix(".new")
+    replacement.write_text(catalog(240000, "high"))
+    replacement.replace(path)
+    assert session.context_window(model) == 240000 and session.model_efforts(cfg) == ["high"]
+    assert reads == [path, path]
+    path.unlink()
+    assert session.models_cache() == {}
+    path.write_text("{")
+    assert session.models_cache() == {}
+    path.write_text(catalog(360000, "medium"))
+    assert session.context_window(model) == 360000 and session.model_efforts(cfg) == ["medium"]
+
+
+def test_failed_model_list_write_cannot_change_the_cached_catalog(catalog, monkeypatch):
+    assert run_sync() is not None
+    before = json.dumps(session.models_cache())
+
+    def fail(*args):
+        raise OSError("No space")
+
+    monkeypatch.setattr(session, "_atomic_write_json", fail)
+    monkeypatch.setattr(auth, "get_json", lambda *a, **kw: {"data": [{"id": "not-saved"}]})
+    with pytest.raises(OSError, match="No space"):
+        session.refresh_models("", "https://service.example/v1", providers.CHAT)
+    assert json.dumps(session.models_cache()) == before

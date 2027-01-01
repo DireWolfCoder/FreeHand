@@ -6,6 +6,152 @@ All notable changes to Freehand are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-30
+
+### Added
+- Choose from 16 languages in **Settings → Appearance** in the browser or desktop app. On first use, Freehand
+  follows your browser's language preferences. Switching languages leaves conversations and code alone.
+  **Settings → About** shows the same tagline as the home screen (#1215, #1225).
+- On Windows, closing the desktop window hides it in the system tray. Use the tray icon to reopen it or choose
+  **Quit Freehand completely** (Ctrl+Q) to stop the app and its local service (#1224).
+- Click a web link in a full-screen terminal reply to open it. Over SSH or without a desktop, Freehand copies the
+  address instead. Pasting without text can attach a clipboard image in terminals such as VS Code's (#1288, #1290).
+- See connection names and customize connection badges in the browser and desktop app. Once loaded, local images
+  in replies stay with the conversation even if the original files disappear (#1183, #1217).
+
+### Changed
+- **File undo has storage limits.** Freehand skips common partial downloads and files over 10 MiB. If a turn
+  exceeds the 100 MiB budget or disk space runs low, Freehand skips the file checkpoint. Each session keeps up to
+  100 checkpoints. File history expires after 30 days without a new checkpoint or recorded turn end. Conversations
+  and working files are not deleted. See [Undo](docs/usage.md#undo) for exclusions and cleanup (#1200).
+- The rewind dialog defaults to the conversation alone, without waiting for a file scan. Choose **Revert file changes**
+  to preview affected files. After a forced rewind, **Put them back** restores whole saved files and can overwrite
+  later edits (#1211, #1282).
+- **Progress updates**, **Proactive questions** and **Next question** in **Settings → General** apply to new,
+  open and resumed conversations. A running turn keeps its settings. The first two also apply in the interactive
+  terminal. The model gets clearer guidance on when to ask a question (#1218, #1220).
+- In the terminal, questions open as cards without losing your draft. Click a choice or press its number to answer.
+  F2 switches between the question and your draft. Terminals that support true colour use it by default (#1289, #1291).
+- In the browser and desktop app, Activity marks questions awaiting an answer. Each question shows task status and
+  lists choices in one column. After **Try again**, live progress shows whether Freehand is retrying, thinking,
+  writing or running a tool (#1222, #1283, #1285).
+- Copy web links from replies and Markdown previews. Formatted link labels and linked images are clickable.
+  Image thumbnails keep their proportions and wrapped checklist items stay aligned (#1206, #1212, #1223, #1286).
+- Persistent MCP servers now run per repository or, outside a repository, per folder. An explicit server `cwd`
+  still takes precedence. Native Windows still starts a server for each call (#1188).
+- Direct OpenAI Responses requests with `gpt-6.3-astra` automatically put fixed instructions first for cache reuse.
+  Gateways, Persistent mode and compaction requests keep the original order (#1184, #1203).
+
+### Fixed
+- Freehand saves tool calls before running them and records each result as it finishes. After an interruption,
+  a resumed session can see completed results. Check any command without a saved result before repeating it (#685).
+- When the context window fills up, Freehand no longer runs or replays incomplete output. It stops retrying
+  context errors even when a server sends `Retry-After`, and distinguishes oversized HTTP requests from a full
+  context window (#1210, #1259, #1281).
+- Headless runs record the task and keep a file checkpoint for rewind. If a provider rejects a transcript edited
+  while Freehand was closed, Freehand can restore the last accepted version (#299, #623).
+- **Stop** returns queued messages even if the reply just ended and keeps them until saved. Starting a chat with
+  a shell command preserves newly typed text. A failed command returns to its original conversation
+  (#1112, #1113, #1178, #1231).
+- Attachments stay with the first message until sending is confirmed. Recently edited drafts survive the 40-draft
+  limit. Conversations stay in last-message order when their status changes (#1111, #1121, #1216).
+- The first message uses the connection shown in the picker. Adding a connection preserves other saved edits and
+  matches unfinished connections by service, not by name (#1238, #1239, #1246).
+- ChatGPT sign-in reuses a pending request and waits for the login to be saved before reporting success. Copilot
+  sign-in no longer creates duplicate connections. Cancelled or unrelated sign-ins cannot replace the active one.
+  Settings scrolls to sign-in links and errors, and the composer refreshes after sign-in
+  (#1236, #1237, #1271, #1272, #1273, #1274, #1275).
+- The Git panel pushes a new feature branch based on `origin/main` to its own name rather than `main`.
+  Unstaging a rename now unstages both paths (#1190, #1243).
+- Markdown tables keep rows without outer pipes. Text selection stays on the intended row, and long matches remain
+  highlighted in **Go anywhere** and sidebar search (#1186, #1214, #1245).
+- Chat Completions can tell streamed tool calls apart when their indexes are missing or repeated. OpenRouter cost
+  tracking counts upstream charges when you bring your own key. Freehand stops retrying stream errors that report
+  exhausted credit (#562, #566, #781).
+- `/undo` reports a failed snapshot check instead of crashing. A terminal opened during shutdown keeps the local
+  service running. Windows cleans up temporary command files when startup fails (#1196, #1199, #1257).
+- Concurrent sign-ins no longer share a temporary credentials file. The configuration schema now reflects the
+  allowed Bash timeout range (#1202, #1253).
+
+### Security
+- Secure WebSocket and HTTPS proxy connections require TLS 1.2 or newer. Freehand checks provider hostnames more
+  strictly and limits editor commands and HTML preview addresses (#1255).
+- The desktop build now uses `tar` 8.2.3 and `minimatch` 11.0.31 to address security advisories in the packaging
+  tools (#1296, #1325).
+
+## [0.2.1] - 2026-12-28
+
+### Added
+- Set `"request_user_input": false` in `~/.freehand/config.json` to turn off structured questions for new
+  interactive sessions. For an existing session, edit its own `config.json` before resuming. The model can still
+  ask in a normal reply. (#1176)
+- Rename a project in the browser or desktop sidebar without moving its folder. Search by the new name or the
+  original folder name. Projects with identical folder names show enough of the path to tell them apart
+  (#1097, #1165).
+- Set the number of recent conversations, sessions per project and projects in the sidebar with
+  `web_sidebar_limits`. Open your settings file from **Settings → About** and add the optional
+  [JSON Schema](docs/config.md#editor-completion-and-validation) for editor suggestions and validation (#1161).
+- In the browser and desktop app, the sidebar shows how long a turn has been running and which conversations
+  need an answer (#1142, #1143).
+- In the browser and desktop app, `markdown` and `md` blocks in replies open in **Preview**. Switch to **Source**
+  to read the original Markdown. Copy always uses the source (#1147).
+- For links to local files outside the allowed preview folders, use **Show in Finder** / **Show in folder** or
+  **Copy path**. These links do not grant access to preview, download or open the file in an app (#1159).
+- The desktop app has native right-click menus for editing and copying text. The Windows taskbar icon shows a
+  count of replies that finished in the background (#1139, #1144).
+
+### Changed
+- Eligible interactive CLI installations now update by default. New default `install.sh` installations on macOS
+  and Linux keep the previous build for `freehand update --rollback`. Eligible pip, uv tool and pipx installations
+  update in place after CLI sessions exit. Set `"auto_update": false` for notices only. See
+  [updates and rollback](docs/usage.md#updates) (#1170).
+- Desktop previews download and verify updates by default. On Windows x64 and Linux x64 (AppImage, deb and RPM),
+  Freehand tries to install when you quit. Active tasks, open terminals or a failed draft save defer installation.
+  On macOS, install the downloaded DMG manually. For notices only, turn off **Settings → About → Automatic updates**
+  (#1171).
+- **Try again** in the browser and desktop app resumes the failed model request with the saved conversation and
+  completed tool results. It no longer rewinds the conversation or resends your message. Use the rewind button
+  under your message to start over instead (#1150).
+- The first message appears immediately, even while Freehand starts a session. Opening a conversation, listing
+  models and completing `@` file names take fewer lookups (#1084, #1092, #1155).
+- Sidebar updates reuse conversation summaries instead of scanning the full history. New sessions appear sooner,
+  cached conversations open immediately, and searches in the sidebar and **Go anywhere** are faster
+  (#1080, #1086, #1133, #1134).
+- Sidebar activity stays up to date while drafts save. The current conversation keeps receiving updates while
+  the next one loads (#1136, #1138).
+- Scrolling and typing stay responsive during long replies. Completed replies and text that arrived while the
+  window was in the background appear without replaying the typing animation (#1094, #1151).
+- In **Settings → Models**, switch between **All from the service** and **Only chosen**. Changes take effect
+  without a separate save. Long text fits narrow windows better (#1128).
+- In the terminal, press F2 to answer questions and use ←/→ or Tab to review your answers before sending. Taking
+  back a queued answer reopens the question. Questions and answers appear together in the conversation (#1153).
+- The model can wait for questions it already asked instead of asking again. When a turn finishes normally, a
+  partial answer keeps its group of questions open. Untouched groups expire without sending an answer (#1156).
+- Desktop reply notifications are on by default. Turn them off in **Settings → General → Notifications** without
+  disabling the Dock or taskbar count (#1144).
+- On Windows, the window controls follow the app theme. Menu shortcuts still work without the menu bar.
+  On Windows and Linux, use Ctrl+= to zoom in or the numeric keypad's plus and minus to zoom in and out (#1141).
+
+### Fixed
+- Starting a new conversation while the sidebar is loading now restores the current project's draft and
+  attachments. A late response from another project no longer switches the draft back (#1174).
+- Changing the model list in Settings no longer leaves old options in the browser or desktop model picker when
+  an earlier request finishes late (#1167).
+- `/undo` no longer treats existing ignored files such as `.env` as new files to delete when a turn changes
+  `.gitignore` or switches branches. Only checkpoints made with this version or later record the excluded paths.
+  Ignored file contents are still not backed up (#1096, #1098).
+- The macOS installer places the app and Applications icons higher so Finder's bars leave room for their labels.
+  Even with hidden files visible, the background image no longer appears beside the app (#1164).
+- Freehand retries Anthropic streams interrupted by read errors, timeouts or protocol errors. Unexpected turn
+  failures remain visible after reopening the conversation (#1152).
+- A slow local service no longer causes Freehand to lose the last project choice or first message. Submitting
+  a shell command twice while a conversation is starting no longer creates a second session (#1093, #1114).
+- Reading a conversation in another window no longer makes you lose your place as updates arrive (#1095).
+- New questions on the OpenAI Responses API no longer require an ID from a previous request. The model gets
+  clearer guidance on offering distinct choices and asking one question per decision (#1160).
+- Dragging across Chinese, Japanese or Korean text and emoji in the terminal selects the characters under the
+  pointer (#415, #952). The web terminal keeps combining marks in the same cell as their base character (#1131).
+
 ## [0.2.0] - 2026-12-26
 
 ### Added

@@ -42,7 +42,7 @@ import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, NamedTuple
 
 try:                                   # imported as freehand.runtime.agent
     from . import auth as _auth
@@ -68,7 +68,7 @@ StreamFailure, StreamInterrupted = _providers.StreamFailure, _providers.StreamIn
 iter_sse, read_stream = _providers.iter_sse, _providers.read_stream
 image_mime = _providers.image_mime
 
-VERSION = "0.2.0"
+VERSION = "0.2.2"
 H = Path(os.environ.get("FREEHAND_SESSION", "/freehand"))
 RUNTIME_DIR = Path(__file__).resolve().parent
 RETRY_DELAY_S = 0.2
@@ -79,7 +79,7 @@ NON_RETRYABLE_CODES = {
     "subscription_sharing_usage_limit_exceeded", "subscription_sharing_user_not_eligible",
     "subscription_sharing_unsupported_capability", "subscription_sharing_route_not_supported",
     "subscription_sharing_invalid_user", "chatpass_v2_scope_not_authorized",
-    "chatpass_v2_invalid_authorization_context", "insufficient_quota",
+    "chatpass_v2_invalid_authorization_context", "insufficient_quota", "credit_balance_exhausted",
     "quota_exceeded", "usage_limit_reached", "billing_hard_limit_reached", "invalid_api_key",
     "authentication_error", "permission_error", "invalid_request_error", "context_length_exceeded",
     "model_not_found", "content_policy_violation", "invalid_prompt", "reasoning_deadline_exceeded",
@@ -108,6 +108,7 @@ PRICING: dict[str, dict[str, Any]] = {
     "gpt-5.6-luna": {**_per_million(0.20, 0.02, 0.25, 1.20), "long": _per_million(0.40, 0.04, 0.50, 1.80)},
     # Anthropic list prices (read 2026-10-06): input, cache read, 5-minute cache write, output.
     "claude-fable-5-2": _per_million(8, 0.20, 10, 40),
+    "claude-mythos-5-2": _per_million(8, 0.20, 10, 40),     # the same model and rates as Fable 5.2
     "claude-fable-5-1": _per_million(10, 0.25, 12.50, 50),
     "claude-fable-5": _per_million(10, 1, 12.50, 50),
     "claude-opus-5-5": _per_million(4, 0.20, 5, 20),
@@ -157,28 +158,44 @@ PRICING: dict[str, dict[str, Any]] = {
 }
 
 
+def catalog_pricing(model: str, models: dict[str, Any]) -> dict[str, Any] | None:
+    """Prefer the service's exact price, then the longest matching name in the synced catalog."""
+    def candidates() -> Iterator[str]:
+        yield model
+        name = _model_slug(model)
+        # A new model may not be in PRICING yet. Probe suffixes instead of scanning the catalog for each model.
+        while name:
+            yield name
+            yield name.lower()
+            name = name.partition("-")[2]
+        yield base_model(model)  # Keep recognizing family names even without a separating hyphen.
+
+    for key in candidates():
+        entry = models.get(key)
+        if isinstance(entry, dict) and isinstance(entry.get("pricing"), dict):
+            return entry["pricing"]
+    return None
+
+
 def cached_pricing(model: str) -> dict[str, Any] | None:
     """Per-token pricing from models.json (populated by `freehand models --sync`), when not in PRICING."""
     try:
         data = json.loads(_osutil.read_text((_auth.home() / "models.json")))
         models = data.get("models") if isinstance(data, dict) else None
-        if not isinstance(models, dict):
-            return None
-        bm = base_model(model)
-        for key in (model, bm, bm.lower()):
-            entry = models.get(key)
-            if isinstance(entry, dict) and isinstance(entry.get("pricing"), dict):
-                return entry["pricing"]
+        return catalog_pricing(model, models) if isinstance(models, dict) else None
     except (OSError, ValueError):
-        pass
-    return None
+        return None
+
+
+def _model_slug(model: Any) -> str:
+    name = str(model or "").split("@", 1)[0]
+    return name.rsplit("/", 1)[-1].split(":", 1)[0]
 
 
 def base_model(model: Any) -> str:
     """The model's own name without a gateway or provider prefix, for the built-in tables: gw-gpt-6-astra ->
     gpt-6-astra, deepseek/deepseek-reasoner -> deepseek-reasoner, my-gateway-claude-opus-5-5 -> claude-opus-5-5."""
-    name = str(model or "").split("@", 1)[0]
-    slug = name.rsplit("/", 1)[-1].split(":", 1)[0]
+    slug = _model_slug(model)
     low = slug.lower()
     if low in PRICING:
         return low
@@ -697,6 +714,11 @@ class Cancelled(Exception):
     """The person stopped the turn (Agent.cancel from another thread)."""
 
 
+class Resume(NamedTuple):
+    """Retry this failed model call, not a new message from the person."""
+    turn: int
+
+
 class SessionBusy(RuntimeError):
     """Another Freehand process is currently running a turn in this session directory."""
 
@@ -752,6 +774,7 @@ class Agent:
         self.items: list[dict[str, Any]] = []
         self.transcript_sha: str = ""
         self.saved_len: int = 0             # number of items in the transcript.json we last wrote
+        self.step_len: int | None = None      # saved_len when this model call began; a mid-turn edit's tail starts here
         self.saved_bytes: int = 0           # its size
         self.edited_pending: bool = False   # an edited transcript has not yet been accepted by the API
         self._edit_tail: list[dict[str, Any]] = []  # current turn items outside the provisional edit
@@ -772,6 +795,7 @@ class Agent:
         self._pending_summaries: list[str] = []
         self._cancel = threading.Event()     # set by cancel() from another thread; checked at every step
         self._cancel_lock = threading.Lock() # synchronizes cancel() with _proc / _abort registration
+        self._lock_held = False              # this process holds the session lock right now (see _session_lock)
         self._proc: subprocess.Popen | None = None    # the running bash command, so cancel() can kill it
         self._resp: Any = None                         # the open model response, so cancel() can cut it
         self._abort: Callable[[], None] | None = None  # cuts the active network socket even before headers arrive
@@ -793,6 +817,7 @@ class Agent:
         self._last_cache_tokens = 0
         self._keepalive_off = False
         self.observer: Callable[[str, dict[str, Any]], Any] | None = None   # a display: model calls, tools, edits, logs
+        self.headless_checkpoint: Callable[[str, int], Any] | None = None
         self.pre_bash_hook: Callable[[str], str | None] | None = None
         self.post_bash_hook: Callable[[str, int, float], Any] | None = None
         self.log_to_stderr = True
@@ -806,9 +831,13 @@ class Agent:
         self._interactive = True
 
     @property
+    def _user_input_enabled(self) -> bool:
+        return self._interactive and self.user_input is not None and self.cfg.get("request_user_input", True) is True
+
+    @property
     def tools(self) -> list[dict[str, Any]]:
         specs = tool_specs(self.user, interactive=self._interactive)
-        if self._interactive and self.user_input is not None:
+        if self._user_input_enabled:
             specs.append(self.user_input.spec)
         return specs
 
@@ -952,8 +981,9 @@ class Agent:
             if not isinstance(data, dict):
                 raise ValueError("config.json must be a JSON object")
             _compaction.validate(data.get("compaction"))
-            if "progress_updates" in data and type(data["progress_updates"]) is not bool:
-                raise ValueError("progress_updates must be true or false")
+            for key in ("progress_updates", "request_user_input"):
+                if key in data and type(data[key]) is not bool:
+                    raise ValueError(f"{key} must be true or false")
         except Exception as exc:  # noqa: BLE001
             self.notes.append(f"[harness] config.json is not valid JSON ({exc}); the previous settings stay in effect.")
             return
@@ -975,7 +1005,7 @@ class Agent:
         # the API whose format transcript.json is in.
         self.prompt = (raw.decode("utf-8").replace("{transcript_path}", str(self.h / "transcript.json"))
                        .replace("{image_part}", self.provider.image_part))
-        if self._interactive and self.user_input is not None:
+        if self._user_input_enabled:
             self.prompt = self.prompt.replace("Tool: bash.", "Tools: bash, request_user_input.", 1)
         if self.cfg.get("progress_updates") is True:
             self.prompt += _progress.PROMPT
@@ -1031,6 +1061,17 @@ class Agent:
             self.save_meta()
         return added
 
+    def save_mid_turn(self) -> None:
+        """Write the calls and each tool result to transcript.json before the next step runs.
+
+        A process killed mid-turn then resumes knowing which calls ran; calls still without a result get one
+        from repair_tool_pairs(). good=False keeps this unaccepted state out of transcript.last_good.json.
+        """
+        self.load_transcript_if_edited(when="mid-turn")
+        self.save_transcript(good=False)
+        # A stale transcript hash makes our own checkpoint look like an offline edit on resume.
+        self.save_meta()
+
     # ---- classifier refusals ------------------------------------------------------------------------------------- #
     def handle_refusal(self, resp: dict[str, Any]) -> str | None:
         """A response that a safety classifier stopped ends the turn: none of it is
@@ -1080,7 +1121,8 @@ class Agent:
             return
         if sha(raw) == self.transcript_sha:
             return
-        tail = self.items[self.saved_len:]
+        start = self.step_len if when == "mid-turn" and self.step_len is not None else self.saved_len
+        tail = self.items[start:]
         try:
             items = self._transcript_items(raw)
         except Exception as exc:  # noqa: BLE001
@@ -1095,7 +1137,9 @@ class Agent:
                        and all(_image_message(item) for item in extra))
         self.trace.edit(self.meta["turn"], when, old, items)
         if not self.edited_pending:
+            # Rejection discards the entire edit, including calls the editor kept. Only deduplicate the live view.
             self._edit_tail = tail
+        tail = [item for item in tail if item not in items]
         self.items = self.items + extra if append_view else items + tail
         self.transcript_sha = sha(raw)
         if not append_view:
@@ -1179,13 +1223,22 @@ class Agent:
         if not p.exists():
             return bool(meta)
         raw = _osutil.read_bytes(p)
+        good = self.state_dir / "transcript.last_good.json"
+        saved_sha = meta.get("transcript_sha")
+        raw_sha = sha(raw)
+        # An offline edit leaves the counters behind. Start from the last accepted context so the usual
+        # between-turn edit path can validate the change and keep the new user message on rejection.
+        if saved_sha and saved_sha != raw_sha and good.is_file():
+            raw = _osutil.read_bytes(good)
+            raw_sha = sha(raw)
         try:
             self.items = self._transcript_items(raw)
-            self.transcript_sha = sha(raw)
+            self.transcript_sha = raw_sha
         except (ValueError, KeyError):
-            good = self.state_dir / "transcript.last_good.json"
-            self.items = self._transcript_items(_osutil.read_bytes(good))
+            raw = _osutil.read_bytes(good)
+            self.items = self._transcript_items(raw)
             self.transcript_sha = ""
+        self.saved_bytes = len(raw)
         self.saved_len = len(self.items)
         # A crash can leave the conversation on disk before its counters. Missing spend isn't zero spend.
         if self.items and "cost_usd" not in meta:
@@ -1330,10 +1383,14 @@ class Agent:
                 # nothing was sent to refuse: the provider's own key stays with the provider's own address
                 return (f"{host} asked for an API key and none was sent (HTTP 401): {detail} Name the variable that "
                         'holds the key for this address with --api-key-env (or "api_key_env" in config.json).')
+            if not chatgpt and not _providers.api_key(env):
+                return (f"{host} asked for an API key and none was available (HTTP 401): {detail} "
+                        f"${env} is not set in Freehand's environment. Set it where Freehand starts, or save a key "
+                        f"with {self.login_hint}.")
             fix = (f"Run {self.login_hint} to sign in again." if chatgpt else
                    f"Check the key in ${env}, or save a new one with {self.login_hint}.")
             return f"{host} did not accept the {'ChatGPT sign-in' if chatgpt else 'API key'} (HTTP 401): {detail} {fix}"
-        if status == 402 or exc.code == "insufficient_quota":
+        if status == 402 or exc.code in ("insufficient_quota", "credit_balance_exhausted"):
             return f"{host} says the account has no credit or quota left (HTTP {status}): {detail}"
         if status == 403:
             return f"{host} refused the request (HTTP 403): {detail}"
@@ -1341,7 +1398,9 @@ class Agent:
             return (f"{host} does not know the model {self.cfg.get('model')!s} or the address (HTTP 404): {detail} "
                     "Pick another model with /model, or check api_base.")
         if status == 413:
-            return f"The request is too large for {host} (HTTP 413): {detail}"
+            return (f"The request is too large for {host} (HTTP 413): {detail} "
+                    "Earlier images count toward the size limit. Try fewer or smaller attachments, "
+                    "or start a new conversation.")
         if status == 429:
             return f"{host} is limiting requests from this account (HTTP 429){retried}: {detail}"
         if status >= 500:
@@ -1379,10 +1438,11 @@ class Agent:
             self.meta["auth"] = kind
             try:
                 return self._send_request(token, kind)
-            except json.JSONDecodeError as exc:
+            except (json.JSONDecodeError, _providers.UnreadableReply) as exc:
                 self._check_cancel()
                 unreadable += 1
-                last = ModelError(200, f"the API returned a response that could not be parsed ({exc})")
+                last = ModelError(200, str(exc) if isinstance(exc, _providers.UnreadableReply)
+                                  else f"the API returned a response that could not be parsed ({exc})")
                 if unreadable > 1:
                     raise last from None
                 reason, status = "the response could not be read", 200
@@ -1392,7 +1452,7 @@ class Agent:
                 if exc.status == 401 and kind in ("chatgpt", "google") and not refreshed:
                     refreshed = force_refresh = True
                     continue
-                if last.code in NON_RETRYABLE_CODES:
+                if last.code in NON_RETRYABLE_CODES or _compaction.overflow(last):
                     raise last from None
                 # HTTP 5xx has already used its request retries. Only server advice permits another batch.
                 rate_limit = last.code in ("rate_limit_exceeded", "rate_limit_error")
@@ -1459,22 +1519,31 @@ class Agent:
         if self._req is not None:
             self.trace.response(self._req, ok, **fields)
 
-    def _rates(self, inp: int) -> dict[str, Any]:
+    def _rates(self, inp: int, table: bool = True, byok: bool = False) -> dict[str, Any]:
         model = str(self.cfg.get("model"))
-        pr = self.cfg.get("pricing_per_token") or PRICING.get(base_model(model)) or cached_pricing(model) or {}
+        pr = self.cfg.get("pricing_per_token")
+        if not pr and table:
+            base = base_model(model)
+            pr = PRICING.get(base) or cached_pricing(model)
+            if not pr and byok and base.startswith("claude-") and "." in base:
+                pr = PRICING.get(base.replace(".", "-"))
+        pr = pr or {}
         return pr["long"] if pr.get("long") and inp > int(pr.get("long_above") or LONG_CONTEXT_ABOVE) else pr
 
     def account(self, resp: dict[str, Any], *, keepalive: bool = False) -> None:
-        u = resp.get("usage") or {}
-        inp = int(u.get("input_tokens") or 0)
-        cached = int(((u.get("input_tokens_details") or {}).get("cached_tokens")) or 0)
-        written = int(((u.get("input_tokens_details") or {}).get("cache_write_tokens")) or 0)
-        out = int(u.get("output_tokens") or 0)
-        reasoning = int(((u.get("output_tokens_details") or {}).get("reasoning_tokens")) or 0)
+        u, count = _providers.as_dict(resp.get("usage")), _providers.count
+        details = _providers.as_dict(u.get("input_tokens_details"))
+        inp = count(u.get("input_tokens"))
+        cached = count(details.get("cached_tokens"))
+        written = count(details.get("cache_write_tokens"))
+        out = count(u.get("output_tokens"))
+        reasoning = count(_providers.as_dict(u.get("output_tokens_details")).get("reasoning_tokens"))
         priced = str(self.cfg.get("model"))
-        rate = self._rates(inp)
+        byok = "byok_cost_usd" in u
+        reported_cost = u.get("byok_cost_usd" if byok else "cost_usd")
+        # A reported bring-your-own-key total beats the price table; only a configured price overrides it.
+        rate = self._rates(inp, table=not byok or reported_cost is None, byok=byok)
         m = self.meta
-        reported_cost = u.get("cost_usd")
         if rate:
             plain = max(inp - cached - written, 0)          # input tokens neither read from nor written to the cache
             cost = (plain * float(rate.get("input", 0)) + cached * float(rate.get("cached_input", 0))
@@ -1679,9 +1748,22 @@ class Agent:
             f.write(f"$ {cmd}\n".encode())
             f.flush()
             env = _osutil.bash_env(env)
+            # Only a file created by this call to bash_argv belongs to us.
+            script_key = _osutil.COMMAND_ENV + "_FILE"
+            env.pop(script_key, None)
             argv = _osutil.bash_argv(shell, cmd, env)
-            p = _osutil.popen(argv, cwd=cwd, stdout=f, stderr=subprocess.STDOUT,
-                              stdin=subprocess.DEVNULL, env=env)
+            script = env.get(script_key)
+            try:
+                p = _osutil.popen(argv, cwd=cwd, stdout=f, stderr=subprocess.STDOUT,
+                                  stdin=subprocess.DEVNULL, env=env)
+            except Exception:
+                if script is not None:
+                    try:
+                        os.unlink(script)
+                    except OSError:
+                        # Cleanup must not mask the original startup error.
+                        pass
+                raise
             with self._cancel_lock:
                 self._proc = p
                 cancelled = self._cancel.is_set()
@@ -1810,9 +1892,26 @@ class Agent:
             except BlockingIOError:
                 raise SessionBusy(f"session {self.h.name} is already running in another Freehand process") from None
             try:
+                self._lock_held = True
                 yield
             finally:
+                self._lock_held = False
                 _osutil.unlock(f)
+
+    def locked_elsewhere(self) -> bool:
+        """Whether another Freehand process holds the session's lock: a turn runs there now (not in this process)."""
+        if not _osutil.can_lock() or self._lock_held:
+            return False
+        try:
+            with open(_osutil.session_lock_path(self.h, _auth.home()), "rb") as f:
+                try:
+                    _osutil.lock(f, exclusive=False, blocking=False)
+                except BlockingIOError:
+                    return True
+                _osutil.unlock(f)
+        except OSError:
+            return False
+        return False
 
     # ---- loop ----------------------------------------------------------------------------------------------------------- #
     def status_line(self) -> str:
@@ -1849,7 +1948,7 @@ class Agent:
             self.provider.apply_window(self)
         self.load_prompt()
         self.meta["src_hash"] = src_hash(RUNTIME_DIR)   # the code running now is what is on disk
-        if resumed:
+        if resumed and not self.locked_elsewhere():
             self.repair_tool_pairs()
         return resumed
 
@@ -1861,12 +1960,15 @@ class Agent:
                 tf = self.h / "task.md"
                 task = tf.read_text(encoding="utf-8") if tf.exists() else "No task given."
                 self.items = [self.provider.user([{"type": "input_text", "text": task}])]
+                self.journal("user", text=task)
                 self.save_transcript()
                 self.log(f"start: model={self.cfg['model']} effort={self.cfg['reasoning_effort']} "
                          f"api={self.cfg['api_base']}")
             else:
                 self.log(f"resumed at turn {self.meta['turn']} ({len(self.items)} items)")
-            status, summary = self.run_turn(interactive=False)
+            checkpoint = self.headless_checkpoint if not resumed else None
+            with checkpoint(task, 0) if checkpoint else contextlib.nullcontext():
+                status, summary = self.run_turn(interactive=False)
             self.finish(status, summary)
             return 1 if status in ("error", "stopped_usage_limit") else 0
 
@@ -1900,26 +2002,41 @@ class Agent:
             if self.edited_pending:
                 self.save_meta()
 
-    def submit(self, text: str, images: list[dict[str, Any]] | None = None, clear_cancel: bool = True,
+    def can_resume(self, turn: int) -> bool:
+        return bool(self.items) and self.meta.get("status") == "error" and self.meta["turn"] == turn
+
+    def submit(self, text: str | Resume, images: list[dict[str, Any]] | None = None, clear_cancel: bool = True,
                on_cancel: Callable[[], None] | None = None, *, interactive: bool = True) -> tuple[str, str]:
-        """Add the person's message (and any images) and run one turn. Returns (status, summary or reply
-        text). A turn the person stops is tidied here (*on_cancel*, by default interrupted()) before Cancelled or
+        """Submit a new message or resume a failed call. Returns (status, summary or reply text).
+        A turn the person stops is tidied here (*on_cancel*, by default interrupted()) before Cancelled or
         KeyboardInterrupt goes on to the caller."""
         with self._session_lock():
+            started = False
             try:
                 self.sync()                 # first, so that a stop before the turn began tidies the session as it is
                 if clear_cancel:
                     self.reset_cancel()
                 self._check_cancel()
                 self.load_transcript_if_edited(when="between turns")    # e.g. edited by the person with /context
+                # Another process may have advanced the session since the button was clicked.
+                if isinstance(text, Resume) and not self.can_resume(text.turn):
+                    raise ValueError("This failed request is no longer current.")
+                before = len(self.items)
                 self.flush_notes()
-                self._append_user(text, images)
-                self.journal("user", text=text, images=len(images or []))
+                if isinstance(text, Resume):
+                    self.journal("turn_resume")
+                    self.observe("turn_resume")
+                else:
+                    self._append_user(text, images)
+                    self.journal("user", text=text, images=len(images or []))
                 self.meta["status"] = "running"
                 self.save_transcript()
                 if self.edited_pending:
                     self.save_meta()
-                status, summary = self.run_turn(interactive=interactive)
+                started = True
+                checkpoint = self.headless_checkpoint if not interactive and isinstance(text, str) else None
+                with checkpoint(text, before) if checkpoint else contextlib.nullcontext():
+                    status, summary = self.run_turn(interactive=interactive)
                 if status == "done":  # A headless follow-up still replies within a resumable session.
                     status = "replied"
             except (Cancelled, KeyboardInterrupt):
@@ -1927,6 +2044,11 @@ class Agent:
                 # from here after that would put this process's older transcript over that turn's.
                 (on_cancel or self.interrupted)()
                 raise
+            except Exception as exc:
+                if not started:  # A stale resume or failed setup must not overwrite the previous turn's outcome.
+                    raise
+                # A live error alone disappears on reload. Never persist arbitrary SDK diagnostics in history.
+                status, summary = "error", f"The turn failed unexpectedly ({type(exc).__name__})."
             self.meta["status"] = "idle" if status in ("replied", "done") else status
             self.meta["finish_summary"] = None if status in ("replied", "done") else summary
             if status == "error":
@@ -1945,6 +2067,12 @@ class Agent:
         self._cancel.clear()
         self.save_transcript()
         self.save_meta()
+
+    def _context_full(self) -> tuple[str, str]:
+        window = f" of {int(self.cfg['context_window']):,}" if self.cfg.get("context_window") else ""
+        tokens = self.meta["last_context_tokens"]
+        return "context_full", (f"the context no longer fits the model's window{window} tokens "
+                                f"(last request: {tokens:,} tokens before this turn)")
 
     def run_turn(self, interactive: bool = False) -> tuple[str, str]:
         """Call the model and run its tools until the turn ends; returns (status, summary). A turn ends when the model
@@ -1983,7 +2111,8 @@ class Agent:
                 message = self._append_user(text, images)
                 if rollback is not None:  # A message arrived while the forced summary was running.
                     rollback[0].append(message.copy())
-            if pending and self.edited_pending:
+            # Once a message is shown as delivered, a failed request must be resumable even after a restart.
+            if pending:
                 self.save_transcript()
                 self.save_meta()
             for text, images in pending:
@@ -2004,6 +2133,7 @@ class Agent:
                     self.journal("progress_reminder", count=progress.sent)
                     self.save_transcript()
             self.observe("model_call", turn=m["turn"])
+            self.step_len = self.saved_len                # a mid-turn edit keeps the items added from here on
             checkpoint = _compaction.usage_checkpoint(self) if _compaction.settings(self.cfg)["enabled"] else None
             try:
                 resp = self.call_model()
@@ -2020,9 +2150,9 @@ class Agent:
                     if rollback is None and self.compact_context(force=True):
                         rollback = before
                         continue
-                    window = f" of {int(self.cfg['context_window']):,}" if self.cfg.get("context_window") else ""
-                    return "context_full", (f"the context no longer fits the model's window{window} tokens "
-                                            f"(last request: {m['last_context_tokens']:,} tokens before this turn)")
+                    return self._context_full()
+                if exc.status == 413:
+                    return "error", self.failure_text(exc)
                 last_good = self.state_dir / "transcript.last_good.json"
                 # Only a manual edit should revert immediately. A compacted tail may just need the same
                 # image, tool-pair or reasoning repair as an ordinary request, without paying for a new summary.
@@ -2083,9 +2213,7 @@ class Agent:
                         r"context (length|window)|maximum context|prompt is too long|input token count.*exceeds|"
                         r"exceeded the model's context size",
                         exc.body, re.I):
-                    window = f" of {int(self.cfg['context_window']):,}" if self.cfg.get("context_window") else ""
-                    return "context_full", (f"the context no longer fits the model's window{window} tokens "
-                                            f"(last request: {m['last_context_tokens']:,} tokens before this turn)")
+                    return self._context_full()
                 return "error", self.failure_text(exc)
             except _auth.NeedLogin as exc:
                 return "error", f"{exc}"
@@ -2095,7 +2223,6 @@ class Agent:
             if resp.get("_steered"):
                 self.steered(list(resp["_steered"]))
             self.account(resp)
-            rollback = None
             if checkpoint is not None:
                 self.meta["compaction_usage"] = {**checkpoint, "tokens": m["last_context_tokens"]}
             refused = self.handle_refusal(resp)
@@ -2117,6 +2244,22 @@ class Agent:
                 deadline = latest_deadline(new_items) or deadline
                 if not deadline:
                     return "error", "No Persistent deadline returned. Check whether this connection supports it."
+            if _providers.context_exhausted(resp):
+                # A paid, accepted input, but no usable assistant output. Never replay or run a partial call.
+                self.items.extend(item for item in new_items if item.get("role") == "user"
+                                  or (persistent and item.get("type") == "reasoning_deadline"))
+                if prune is not None:
+                    prune(self.items, transformations)
+                self.save_transcript()
+                self.save_meta()
+                if rollback is None:
+                    # Roll back a rejected summary to the accepted input, including mid-turn messages.
+                    accepted = self.items, self.edited_pending
+                    if self.compact_context(force=True):
+                        rollback = accepted
+                        continue
+                return self._context_full()
+            rollback = None
             if not calls and not reply.strip() and resp.get("status") != "incomplete":
                 # A completed API request can still contain no answer. Retry without adding empty assistant turns
                 # or extra harness notes to the context; the trace and usage keep every attempt.
@@ -2147,6 +2290,8 @@ class Agent:
                 self.notes.append(f"[harness] the model response was cut off: {json.dumps(resp.get('incomplete_details'))}")
             if reply:
                 self.journal("assistant", text=reply)
+            if calls:
+                self.save_mid_turn()                 # the calls are on disk before any of them runs
             for k, call in enumerate(calls, 1):
                 self._check_cancel()
                 name = call.get("name")
@@ -2165,7 +2310,7 @@ class Agent:
                     try:
                         if name == "bash":
                             result = self.tool_bash(args, k)
-                        elif name == "request_user_input" and interactive and self.user_input is not None:
+                        elif name == "request_user_input" and self._user_input_enabled:
                             result = self.user_input(args, self._check_cancel)
                             self.journal("tool_result", tool=name, result=result)
                         else:
@@ -2176,6 +2321,9 @@ class Agent:
                         result = f"{name}: the tool call failed ({exc.__class__.__name__}: {exc})"
                         self.journal("tool_error", tool=name, error=result[:3000])
                 self.items.append(self.provider.tool_result(call.get("call_id"), result))
+                if self.edited_pending:              # an earlier tool in this batch edited the transcript
+                    self._edit_tail.append(self.items[-1])
+                self.save_mid_turn()                 # and the result, before the next step or a crash
                 self.observe("tool_end", name=name, args=args, result=result)
             # The next disposable session imports the new tool output too. Keep this estimate out of billing.
             if calls and self.cfg.get("provider") == _providers.COPILOT:

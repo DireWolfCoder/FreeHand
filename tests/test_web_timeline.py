@@ -130,6 +130,18 @@ def test_wheel_interrupts_a_timeline_jump(page):
     assert page.eval("log.scrollTop === interrupted && document.activeElement.getBoundingClientRect().top < 0")
 
 
+def test_language_change_updates_open_timeline_and_keeps_the_original_excerpt(page):
+    draw(page, history(143))
+    page.wait_for("Boolean(document.querySelector('.timeline-mark.group'))")
+    hover(page, '.timeline-mark[data-start="0"]')
+    page.wait_for("!document.querySelector('.timeline-preview').hidden")
+    before = page.eval("document.querySelector('.timeline-title').textContent")
+    page.eval("freehandLanguage('fr')")
+    assert " tours · 1–" in page.eval("document.querySelector('.timeline-meta').textContent")
+    assert page.eval("document.querySelector('.timeline-title').textContent") == before
+    assert page.eval("document.querySelector('.timeline-row').getAttribute('aria-label')").startswith('Tour 1 :')
+
+
 def test_long_chat_groups_preview_list_keyboard_and_mobile(page):
     draw(page, history(143))
     page.wait_for("document.querySelector('.timeline-mark[aria-current]')?.dataset.start === '142'")
@@ -393,7 +405,9 @@ def test_older_turns_prepend_without_moving_the_reader_or_disturbing_a_live_repl
     assert page.eval("Math.abs(first.getBoundingClientRect().top - startTop) < 2")
     assert page.eval("work.isConnected && work.open && reply === view.text && reply.node.isConnected")
     page.eval("show({type:'text',delta:' more'}); show({type:'block_end'})")
-    assert page.eval("reply.raw === 'Streaming more' && view.asked.n === 75 && !view.stuck")
+    assert page.eval("reply.raw === 'Streaming more' && !view.stuck")
+    assert page.eval("[...log.querySelectorAll('.you')].at(-1).dataset.n === '75' && "
+                     "view.sent.at(-1) === 'Question 75'")
     page.eval("document.querySelector('.timeline-mark').click()")
     page.wait_for("document.activeElement?.dataset.n === '0'")
     assert page.eval("[...log.querySelectorAll('.you')].map(n=>Number(n.dataset.n))") == list(range(76))
@@ -417,6 +431,49 @@ def test_find_fetches_old_work_and_stale_pages_cannot_overwrite_a_session(page):
     page.eval(f'openSession("{long_session(1)}")')
     assert not page.eval('release(); more')
     assert page.eval("log.querySelectorAll('.you').length === 1 && !log.querySelector('.earlier')")
+
+
+def watch_pages(page, count=110):
+    """Open a session with three older pages; count the requests for them and the times they enter the page."""
+    page.eval(f'openSession("{long_session(count)}")')
+    page.eval("window.originalFetch = fetch; window.originalFragment = olderFragment; "
+              "window.requests = window.insertions = 0; window.onPage = () => {}; "
+              "fetch = async (...args) => { if (String(args[0]).includes('&before=')) { "
+              "requests++; await onPage(requests); } return originalFetch(...args); }; "
+              "olderFragment = (history) => { insertions++; return originalFragment(history); }; void 0")
+
+
+def test_find_loads_every_older_page_but_lays_the_conversation_out_once(page):
+    watch_pages(page)
+    page.eval("openFind(); $('findtext').value = 'Question'; findMatches()")
+    assert page.eval("[requests, insertions]") == [3, 1]
+    assert page.eval("$('findcount').textContent") == "1 of 110"
+    assert page.eval("[...log.querySelectorAll('.you')].map(n => Number(n.dataset.n))") == list(range(110))
+    assert page.eval("!log.querySelector('.earlier') && view.replayed.filter(e => e.type === 'user').length === 110")
+
+
+def test_typing_while_older_pages_load_shares_them_and_closing_find_stops_early(page):
+    watch_pages(page)
+    page.eval("openFind(); onPage = (n) => { if (n === 2) { $('findtext').value = 'Question 7'; "
+              "window.second = findMatches(); } }; $('findtext').value = 'Q'; findMatches()")
+    page.eval("second")
+    assert page.eval("[requests, insertions]") == [3, 1]
+    assert page.eval("$('findcount').textContent") == "1 of 11"
+    page.eval("closeFind(); requests = insertions = 0; onPage = async () => { await 0; closeFind(); }; void 0")
+    page.eval(f'openSession("{long_session(110)}")')
+    page.eval("openFind(); $('findtext').value = 'Question'; findMatches()")
+    assert page.eval("[requests, insertions]") == [1, 1]
+    assert page.eval("!!log.querySelector('.earlier') && !log.querySelector('.earlier').disabled")
+
+
+def test_a_failed_older_page_keeps_the_ones_before_it_and_can_be_retried(page):
+    watch_pages(page)
+    page.eval("onPage = (n) => { if (n === 2) throw new Error('offline'); }; "
+              "openFind(); $('findtext').value = 'Question'; findMatches()")
+    assert page.eval("[requests, insertions, log.querySelectorAll('.you').length]") == [2, 1, 64]
+    assert page.eval("$('findcount').textContent") == ""
+    page.eval("findMatches()")
+    assert page.eval("$('findcount').textContent") == "1 of 110"
 
 
 def test_up_recalls_unloaded_session_inputs_before_other_sessions_without_rendering_work(page):

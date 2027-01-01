@@ -23,6 +23,32 @@ One JSON object. Every key is optional. Slash commands write some of them (`/mod
 A file that is not valid JSON stops Freehand at startup with the line and column of the mistake. It is never
 replaced by defaults and never written over.
 
+### Editor completion and validation
+
+In the web or desktop app, go to **Settings → About → Open file** to open your user `config.json` with the default
+app for JSON files on the computer running Freehand. If the file does not exist, Freehand creates it with `{}`.
+**Copy path** and a link to this reference are in the same row.
+
+To get suggestions, descriptions and value checks in an editor such as VS Code, add the optional
+`$schema` key to that file. For example, these settings also customize the [sidebar](#sidebar-lists):
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/FreeHand/main/docs/config.schema.json",
+  "web_sidebar_limits": {
+    "conversations": 3,
+    "sessions": 5,
+    "projects": 6
+  }
+}
+```
+
+Merge the keys into the existing object rather than replacing your settings. The editor fetches the
+[JSON Schema](config.schema.json) from `main`, which may be newer than your installation. For offline use,
+save a local copy of the schema next to your user settings and use `"$schema": "./config.schema.json"`.
+Freehand itself does not download the schema or need it to apply your settings. Do not use it for a session's
+own `config.json`.
+
 ### Model and provider
 
 | Key | Values | Default | Meaning |
@@ -31,7 +57,7 @@ replaced by defaults and never written over.
 | `model` | a model name | `gpt-6.1-sol`, or `claude-opus-5-5` with `anthropic` | written by `/model`; `--model` overrides it |
 | `reasoning_effort` | `low`, `medium`, `high`, `xhigh`, `max`, `persistent` | `high` | `/effort`, `--effort` |
 | `service_tier` | a tier name or `null` | none | `openai-responses` only: explicit processing tier; unset omits it |
-| `api_base` | a URL | the provider's own | final API URL (no redirects); OpenAI URLs include `/v1` |
+| `api_base` | a URL | the provider's own | final API URL (no redirects); OpenAI URLs include `/v1`; Settings accepts `http://` only for this computer and your local network |
 | `api_key_env` | a variable name | the provider's own, at its own address | which key signs requests (see below) |
 | `auth` | `auto`, `chatgpt`, `api_key`, `none` | `auto` | `auto` uses the ChatGPT sign-in when there is one, else the key |
 | `request_extra` | an object | none | `openai-chat` only: extra fields for every request |
@@ -50,6 +76,11 @@ replaced by defaults and never written over.
 
 `model`, `api_base`, `api_key_env`, `auth`, `request_extra` and `service_tier` belong to the `provider` in the same
 file; a session started with another `--provider` does not take them.
+
+When you use `gpt-6.3-astra` directly through OpenAI's Responses API (ChatGPT sign-in or API key), Freehand sends
+fixed instructions as the first developer message so later requests can reuse the cached prefix. This is automatic
+and does not change the saved transcript or status messages. Other models, gateways, Persistent mode and compaction
+requests keep the original instruction order.
 
 ### Models settings (web and desktop)
 
@@ -203,7 +234,8 @@ their saved configuration; Settings → Endpoint & gateway sets defaults for new
 WebSocket failures can fall back to HTTPS; the interface announces the switch. Browser/desktop and terminal
 show retry counts, waits and diagnostics. Browser reconnections restore the live retry state. Failed streamed
 blocks are removed together before a new attempt; completed tool results stay. Final errors keep the provider's
-details. The **Try again** button resends the last user message after rewinding only the conversation; files stay.
+details. **Try again** retries the failed model request with the saved conversation, including completed tool
+results. It does not rewind the conversation or files, resend your message, or add a new one.
 
 ### Reasoning effort
 
@@ -233,11 +265,10 @@ internal deliberation. The extra instructions, messages and reminders use a few 
 **Settings → General → Progress updates**. Headless runs (`freehand -p`) and runs of the bare runtime leave it off
 unless their config sets it.
 
-With a conversation open, choose **This conversation and new ones** or **New conversations**. A change to a working
-conversation takes effect after its current turn; other existing conversations keep their configuration. The same
-setting can be written as `"progress_updates": true` in `~/.freehand/config.json` for new sessions, or in a session's
-`config.json` before resuming it. Set it to `false` to disable it. Sessions created before it became the default
-keep it off until it is turned on.
+Progress updates, proactive questions and next-question suggestions are global preferences. Changes apply to
+new, open and resumed conversations. A turn already in progress finishes with its original settings. Interactive
+sessions read these preferences from `~/.freehand/config.json` rather than their saved session copies. Changing a
+preference does not rewrite session files. To turn off progress updates, set `"progress_updates": false`.
 
 When enabled, the runtime also adds a reminder to an existing continuation request after five consecutive responses
 without assistant text, or after at least one such response and 60 seconds without an update. A reminder re-arms both
@@ -258,12 +289,18 @@ No extra inference request is needed, and no reasoning summary is required.
 
 When disabled, neither the extra prompt nor new reminders are added; earlier conversation history is left intact.
 
+### Questions from the model
+
+To turn off [structured questions](usage.md#questions-from-the-model), disable
+**Settings → General → Proactive questions** in the browser or desktop app, or set `"request_user_input": false`
+in `~/.freehand/config.json`. This applies to all interactive sessions, including the terminal. The default is `true`.
+When disabled, the model can still ask a question in a normal reply, which ends the turn.
+
 ### Optional next-question suggestions (web and desktop)
 
-**Settings → General → Next question** is off by default and has its own cost confirmation and scope selector.
-Choose **This conversation and new ones** or **New conversations**; other existing conversations are unchanged.
-The setting is `"next_question": true` in the user or session `config.json`. It has no effect on headless or terminal
-agent runs.
+**Settings → General → Next question** is off by default. Enabling it asks you to confirm the potential cost
+for all conversations. The setting is `"next_question": true` in `~/.freehand/config.json`. It has no effect on
+headless or terminal agent runs.
 
 After a successful reply, an open conversation with an empty composer may request one short suggestion from its
 own model, using only bounded, recent user/assistant text. This is a separate inference request, not free UI
@@ -408,14 +445,22 @@ See [Trust and permissions](usage.md#trust-and-permissions).
 | `theme` | `dark`, `light`, `auto` | asked of the terminal | written by `/theme`; `auto` asks the terminal at every start |
 | `editor_mode` | `emacs`, `vim` | `emacs` | the input's keys; written by `/vim` |
 | `mouse` | `true`, `false` | `true` | `false` leaves selection and scrolling to the terminal; written by `/mouse` |
+| `keys` | `{"answer": "f4"}` | `{"answer": "f2"}` | terminal only: the key that leaves a pending question for your draft and returns to it, a function key (not F3) or Ctrl with a letter such as `ctrl-y` |
 | `show_thinking` | `titles`, `full`, `off` | `titles` | terminal only (`/thinking`); ignored by web/desktop |
 | `web_theme` | `dark`, `light`, `system` | `dark` | the colours of `freehand web` and the desktop app |
-| `web_projects` | lists `added`, `hidden` | none | folders added to, and taken off, the page's projects |
+| `web_projects` | object | none | added and hidden folders and custom [project names](#sidebar-lists) |
+| `web_sidebar_limits` | object | 8 per list | recent [sidebar lists](#sidebar-lists) on web and desktop |
 | `context_bar` | `line`, `wide`, `block` | `wide` | the shape of the context bar in the footer |
-| `notify` | `bell`, `system`, `off` | `bell` | what happens when a turn longer than 30 seconds ends |
+| `notify` | `bell`, `system`, `off` | varies by interface | see below |
 | `session_titles` | `auto`, `off` | `auto` | `auto` names a session after its first exchange, with one small call to its model (low effort, not counted in its cost); `off` keeps the first line of your first message. A name you give is never replaced |
-| `update_check` | `true`, `false` | `true` | terminal only: says at the start of a session when a newer release exists; `false` never checks (see [Updates](usage.md#updates)) |
+| `update_check` | `true`, `false` | `true` | terminal checks, notices and [updates](usage.md#updates) |
+| `auto_update` | `true`, `false` | `true` | eligible pip, uv tool, pipx, `install.sh`; `false` for notices only |
 | `status_line` | `{"command": "...", "timeout_s": 5, "refresh_s": 30}` | none | user-only shell command whose first stdout line is shown above the footer (ANSI colors kept, clipped to terminal width); runs in the background at session start, after each turn, on `/model` and `/effort`, and every `refresh_s` seconds while idle. `footer_command` is accepted as an alias |
+
+With `notify` unset, the desktop app shows reply cards, the browser does not request notifications, and the
+terminal rings a bell for turns longer than 30 seconds. Setting `bell` keeps only the terminal bell; `off` silences
+all three. `system` enables reply notifications and uses a macOS notification instead of the terminal bell on Mac.
+The Dock and taskbar count is independent of `notify`.
 
 Set `refresh_s` to a positive number to refresh periodically while idle (minimum 1 second). Omit it or set it to
 zero to refresh only on events.
@@ -427,6 +472,26 @@ so their status-line commands work with a small adapter. A non-zero exit, a time
 nothing and never fails a turn. Like `hooks`, it is read from your own `config.json` only, never from a
 repository, and the model never sees its output. The boolean `status_line` of a session's own `config.json`
 (the note the model sees after every turn) is a different setting and is left unchanged.
+
+### Sidebar lists
+
+In the web and desktop sidebar, choose **Rename…** from a project's menu or focus the project and press F2.
+Press Enter to save, Escape to cancel, or clear the name to restore the folder label. Search accepts both the
+custom name and the folder name. `web_projects.names` maps absolute folder paths to display names; renaming
+never moves a folder or changes where a conversation runs. `added` and `hidden` remain lists of folder paths.
+
+`web_sidebar_limits` controls how many recent items the sidebar shows before **View all**:
+
+| Key | Default | List |
+|---|---|---|
+| `conversations` | 8 | Conversations without a project |
+| `sessions` | 8 | Sessions in each expanded project |
+| `projects` | 8 | Projects |
+
+Each key accepts an integer from 1 to 60. A missing or invalid value falls back to 8 for that list only.
+For example, `"web_sidebar_limits": {"sessions": 12}` leaves both other lists at 8. Reload the page or reopen
+the desktop app after editing. The separate **Pinned** section, **View all** and search are not limited by
+these settings. An active item outside the recent list replaces the last row rather than adding one.
 
 ## A session's own `config.json`
 
@@ -445,7 +510,7 @@ numbers and usage totals remain cumulative. `max_cost_usd` still limits the tota
 | Variable | Meaning |
 |---|---|
 | `FREEHAND_HOME` | where all of the above lives, instead of `~/.freehand` |
-| `FREEHAND_NO_UPDATE_CHECK` | set to `1`: no update check and no notice, whatever `update_check` says |
+| `FREEHAND_NO_UPDATE_CHECK` | set to `1`: no check, notice or automatic install |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | API keys; any other name can be set with `api_key_env` |
 | `VISUAL`, `EDITOR` | the editor `/context` and Ctrl-G open |
 | `FREEHAND_INSTALL_SPEC` | for `install.sh`: what to install instead of the GitHub source, such as a local checkout |

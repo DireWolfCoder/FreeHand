@@ -319,6 +319,7 @@ def turns(tmp_path, files):
     work.mkdir()
     sess.mkdir(parents=True)
     for path, text in files.items():
+        (work / path).parent.mkdir(parents=True, exist_ok=True)
         (work / path).write_text(text)
     snaps = Snapshots(sess, work)
 
@@ -332,6 +333,104 @@ def turns(tmp_path, files):
 
 
 LINES = "".join(f"line {i}\n" for i in range(1, 9))
+
+
+@pytest.mark.parametrize("rollback_fails", [False, True])
+def test_undo_checkout_failure_after_removal(tmp_path, monkeypatch, rollback_fails):
+    work, snaps, turn = turns(tmp_path, {"a.txt": "old"})
+    start = turn("edit", {"a.txt": "new", "new.txt": "valuable"})
+    run = snaps._git
+
+    def locked(*args, **kwargs):
+        if args[0] == "checkout" and (args[1] == start or rollback_fails):
+            assert not (work / "new.txt").exists()
+            raise SnapshotError("unable to unlink a.txt")
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(snaps, "_git", locked)
+    with pytest.raises(SnapshotError, match="unable to unlink a.txt") as error:
+        snaps.undo(require_end=True)
+    assert snaps.has_checkpoint(start)
+    assert (work / "a.txt").read_text() == "new"
+    monkeypatch.setattr(snaps, "_git", run)
+    if rollback_fails:
+        assert "partially" in str(error.value)
+        assert str(snaps.git_dir) in str(error.value)
+        before = re.search(r"[0-9a-f]{40,64}", str(error.value)).group()
+        snaps.restore_paths(before, ["new.txt"])
+    assert (work / "new.txt").read_text() == "valuable"
+    snaps.undo(require_end=True)
+    assert (work / "a.txt").read_text() == "old"
+    assert not (work / "new.txt").exists()
+
+
+def test_undo_second_remove_failure_restores_first_file(tmp_path, monkeypatch):
+    work, snaps, turn = turns(tmp_path, {})
+    start = turn("add", {"a": "first", "b": "second"})
+    remove = snaps._remove
+
+    def locked(path):
+        if path == "b":
+            raise PermissionError("locked b")
+        remove(path)
+
+    monkeypatch.setattr(snaps, "_remove", locked)
+    with pytest.raises(SnapshotError, match="locked b"):
+        snaps.undo(require_end=True)
+    assert snaps.has_checkpoint(start)
+    assert (work / "a").read_text() == "first"
+    assert (work / "b").read_text() == "second"
+
+
+@pytest.mark.parametrize("concurrent_edit", [False, True])
+def test_undo_partial_checkout_preserves_other_edits(tmp_path, monkeypatch, concurrent_edit):
+    work, snaps, turn = turns(tmp_path, {"a": "old", "b": "old"})
+    start = turn("edit", {"a": "new", "b": "new", "removed": "valuable"})
+    run = snaps._git
+
+    def partial(*args, **kwargs):
+        if args[:2] == ("checkout", start):
+            run(*args[:4])
+            assert (work / "a").read_text() == "old"
+            (work / "unrelated").write_text("keep")
+            if concurrent_edit:
+                (work / "b").write_text("other editor")
+            raise SnapshotError("locked b")
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(snaps, "_git", partial)
+    with pytest.raises(SnapshotError, match="locked b") as error:
+        snaps.undo(require_end=True)
+    assert ("partially" in str(error.value)) == concurrent_edit
+    assert snaps.has_checkpoint(start)
+    assert (work / "removed").read_text() == "valuable"
+    assert (work / "a").read_text() == "new"
+    assert (work / "b").read_text() == ("other editor" if concurrent_edit else "new")
+    assert (work / "unrelated").read_text() == "keep"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows handle without delete sharing")
+def test_undo_locked_file_on_windows(tmp_path):
+    import ctypes
+    from ctypes import wintypes
+
+    work, snaps, turn = turns(tmp_path, {"a.txt": "old"})
+    start = turn("edit", {"a.txt": "new", "new.txt": "valuable"})
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                                   wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel.CreateFileW(str(work / "a.txt"), 0x80000000, 1, None, 3, 0, None)
+    assert handle != wintypes.HANDLE(-1).value
+    try:
+        with pytest.raises(SnapshotError):
+            snaps.undo(require_end=True)
+    finally:
+        kernel.CloseHandle(handle)
+    assert snaps.has_checkpoint(start)
+    assert (work / "a.txt").read_text() == "new"
+    assert (work / "new.txt").read_text() == "valuable"
 
 
 def test_a_checkpoint_dropped_by_undo_cannot_be_restored(tmp_path):
@@ -600,13 +699,13 @@ def test_slow_checkpoint_does_not_hold_bash_or_publish_after_timeout(tmp_path, m
         real = app.snaps._commit
         workers = []
 
-        def slow(message):
+        def slow(message, **kwargs):
             if message.startswith("before: first"):
                 workers.append(threading.current_thread())
                 blocked.set()
                 release.wait(15)
                 returned.set()
-            return real(message)
+            return real(message, **kwargs)
 
         monkeypatch.setattr(app.snaps, "_commit", slow)
         try:
@@ -670,7 +769,7 @@ def test_warm_index_is_shared_but_only_send_decides_what_undo_restores(tmp_path)
     (work / "note").write_text("draft")
     (work / "local").write_text("before ignore")
     (work / "gone").write_text("gone")
-    (work / "small").write_bytes(b"x" * 1100000)
+    (work / "small").write_bytes(b"x" * (snapshots.MAX_FILE_BYTES + 1))
     (work / "large").write_text("temporary")
     git(work, "add", "note")
     original = (work / ".git/index").read_bytes()
@@ -687,7 +786,7 @@ def test_warm_index_is_shared_but_only_send_decides_what_undo_restores(tmp_path)
     assert not snaps._git("rev-parse", "--verify", "-q", "HEAD", check=False)
     assert (work / ".git/index").read_bytes() == original
     (work / "small").write_text("now small")
-    (work / "large").write_bytes(b"x" * 1100000)
+    (work / "large").write_bytes(b"x" * (snapshots.MAX_FILE_BYTES + 1))
     (work / "note").write_text("typed before sending")
     (work / "gone").unlink()
     (work / "extra").write_text("new")
@@ -768,7 +867,7 @@ def test_late_warmup_does_not_publish_or_rewind_a_timed_out_turn(tmp_path, monke
         if warm:
             started.set()
             release.wait(10)
-        stage(self, warm=warm)
+        return stage(self, warm=warm)
 
     def record(label):
         entered.set()
@@ -885,6 +984,29 @@ def test_undo_in_the_repl_does_not_offer_to_overwrite_a_folder_where_a_deleted_f
     assert (work / "foo" / "notes.txt").read_text() == "mine\n"
 
 
+def test_undo_failing_to_clear_folder_restores_its_files(tmp_path, monkeypatch):
+    work, snaps, _ = turns(tmp_path, {"foo": "original"})
+    start = snaps.checkpoint("replace file with folder")
+    folder = work / "foo"
+    folder.unlink()
+    folder.mkdir()
+    (folder / "a").write_text("valuable")
+    (folder / "b").write_text("locked")
+    snaps.finish(start, snaps.diff(start, max_chars=0)["to"])
+
+    def fail(path):
+        assert path == "foo"
+        (folder / "a").unlink(missing_ok=True)
+        raise PermissionError("cannot clear folder")
+
+    monkeypatch.setattr(snaps, "_clear_dir", fail)
+    with pytest.raises(SnapshotError, match="cannot clear folder"):
+        snaps.undo(require_end=True)
+    assert snaps.has_checkpoint(start)
+    assert (folder / "a").read_text() == "valuable"
+    assert (folder / "b").read_text() == "locked"
+
+
 def test_undo_of_a_file_turned_into_a_folder_is_not_a_conflict(tmp_path):
     work, snaps, turn = turns(tmp_path, {"foo": "original\n"})
     commit = snaps.checkpoint("turn 1")
@@ -906,3 +1028,86 @@ def test_undo_does_not_delete_an_empty_folder_where_a_deleted_file_was(tmp_path)
     assert (work / "foo").is_dir()
     snaps.restore_to(c1, require_end=True, force=True)
     assert (work / "foo").read_text() == "original\n"
+
+
+@pytest.mark.parametrize("rules", ["*.log\n", None])
+def test_undo_keeps_files_that_were_ignored_when_the_turn_started(tmp_path, rules):
+    work, snaps, turn = turns(tmp_path, {".gitignore": ".env\nnotes/\n", ".env": "KEY=1\n", "notes/todo.md": "mine\n"})
+    c1 = turn("change the rules", {".gitignore": rules, "new.txt": "agent\n"})
+    assert snaps.changes_since(c1) == [("M" if rules else "D", ".gitignore"), ("A", "new.txt")]
+    assert [f["path"] for f in snaps.preview_restore_to(c1)] == [".gitignore", "new.txt"]
+    snaps.undo(require_end=True)
+    assert (work / ".gitignore").read_text() == ".env\nnotes/\n" and not (work / "new.txt").exists()
+    assert (work / ".env").read_text() == "KEY=1\n" and (work / "notes" / "todo.md").read_text() == "mine\n"
+
+
+def test_going_back_several_turns_restores_a_formerly_ignored_file_as_far_as_it_is_known(tmp_path):
+    work, snaps, turn = turns(tmp_path, {".gitignore": ".env\n", ".env": "KEY=1\n"})
+    c1 = turn("change the rules", {".gitignore": "*.log\n"})
+    turn("remove it", {".env": None})
+    snaps.restore_to(c1, require_end=True)
+    assert (work / ".gitignore").read_text() == ".env\n" and (work / ".env").read_text() == "KEY=1\n"
+
+
+def test_undo_without_a_recorded_turn_end_and_a_single_file_revert_keep_formerly_ignored_files(tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    (tmp_path / "session").mkdir()
+    snaps = Snapshots(tmp_path / "session", work)
+    (work / ".gitignore").write_text(".env\n")
+    (work / ".env").write_text("KEY=1\n")
+    commit = snaps.checkpoint("change the rules")
+    (work / ".gitignore").write_text("")
+    snaps.restore_paths(commit, [".env"])
+    assert (work / ".env").read_text() == "KEY=1\n"
+    snaps.undo()
+    assert (work / ".gitignore").read_text() == ".env\n" and (work / ".env").read_text() == "KEY=1\n"
+
+
+def test_undo_still_removes_new_files_beside_ignored_ones(tmp_path):
+    work, snaps, turn = turns(tmp_path, {".gitignore": "*.log\n", "logs/old.log": "mine\n"})
+    turn("add files", {".gitignore": "", "logs/new.txt": "agent\n", "logs/new.log": "agent\n"})
+    snaps.undo(require_end=True)
+    assert [p.name for p in (work / "logs").iterdir()] == ["old.log"]
+    assert (work / "logs" / "old.log").read_text() == "mine\n"
+
+
+def test_undo_keeps_the_files_of_a_repository_without_a_commit_whose_git_folder_was_removed(tmp_path):
+    work, snaps, turn = turns(tmp_path, {"a.txt": "a\n", "inner/work.py": "mine\n"})
+    git(work / "inner", "init", "-q")
+    commit = snaps.checkpoint("remove .git")
+    (work / "inner" / ".git").rename(tmp_path / "removed")
+    snaps.finish(commit, snaps._commit("end"))
+    snaps.undo(require_end=True)
+    assert (work / "inner" / "work.py").read_text() == "mine\n"
+
+
+def test_interactive_undo_reports_snapshot_error_from_changes_since_without_dropping_checkpoint():
+    from freehand.ui import Interactive
+
+    class BrokenSnapshots:
+        disabled = None
+        overwritten = None
+
+        def __init__(self):
+            self.dropped = []
+
+        def entries(self):
+            return [{"commit": "deadbeef", "label": "last turn"}]
+
+        def changes_since(self, commit):
+            raise SnapshotError("bad object deadbeef")
+
+        def drop(self, commit):
+            self.dropped.append(commit)
+
+    said = []
+    ui = object.__new__(Interactive)
+    ui._wait_snapshot = lambda: None
+    ui.snaps = BrokenSnapshots()
+    ui.say = lambda msg, style="": said.append((msg, style))
+
+    ui.undo()
+
+    assert said == [("The files could not be checked: bad object deadbeef", "err")]
+    assert ui.snaps.dropped == []

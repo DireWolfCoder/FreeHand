@@ -7,10 +7,12 @@ carried.
 from __future__ import annotations
 
 import base64
+from contextlib import suppress
 import html
 import json
 import re
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Iterable, Iterator
 
@@ -99,13 +101,17 @@ _KIND_JOURNAL = re.compile(
     rb'\A\s*\{\s*"ts"\s*:\s*[^,}\s]+\s*,\s*(?:"turn"\s*:\s*[^,}\s]+\s*,\s*)?"kind"\s*:\s*"([^"\\]*)"')
 
 
+def journal_kind(raw: bytes) -> bytes | None:
+    """Skip huge records without decoding them when their kind is written up front."""
+    m = _KIND_JOURNAL.match(raw) or _KIND_FIRST.match(raw)
+    return m.group(1) if m else None
+
+
 def asked_count(d: Path) -> int:
     """How many messages the person sent as turns, without rebuilding the timeline."""
     count = 0
     for raw in _journal_lines(d):
-        # Skip huge tool/reply records without parsing them when their kind is written up front.
-        m = _KIND_JOURNAL.match(raw) or _KIND_FIRST.match(raw)
-        if m and m.group(1) not in (b"user", b"rewind"):
+        if journal_kind(raw) not in (None, b"user", b"rewind"):
             continue
         try:
             ev = json.loads(raw.decode("utf-8"))
@@ -175,7 +181,7 @@ def _timeline(d: Path, events: Iterable[dict[str, Any]]) -> Iterator[dict[str, A
                 known = _known_calls(d)
             whole = known.get("text:" + text) if known and len(text) == OLD_TEXT_CUT else None
             yield {"kind": "assistant", "text": whole or text, "partial": len(text) == OLD_TEXT_CUT and not whole,
-                   "ts": ev.get("ts")}
+                   "ts": ev.get("ts"), "turn": ev.get("turn")}
         elif kind == "tool_call":
             if pending:
                 yield pending
@@ -188,7 +194,7 @@ def _timeline(d: Path, events: Iterable[dict[str, Any]]) -> Iterator[dict[str, A
                 yield {"kind": "finish", "summary": str(args.get("summary", "")), "partial": bool(args.get("_partial")),
                        "ts": ev.get("ts")}
             else:
-                pending = {"kind": str(ev.get("tool")), "args": args, "result": None}
+                pending = {"kind": str(ev.get("tool")), "args": args, "result": None, "called": ev.get("ts")}
         elif kind == "tool_result":
             if pending and pending["kind"] == ev.get("tool"):
                 pending["result"] = ev
@@ -211,8 +217,10 @@ def _timeline(d: Path, events: Iterable[dict[str, Any]]) -> Iterator[dict[str, A
             yield {"kind": "rewind", "users": ev.get("users")}
         elif kind == "refusal":
             yield {"kind": "refusal", "details": ev.get("details")}
+        elif kind == "turn_resume":
+            yield {"kind": kind, "ts": ev.get("ts")}
         elif kind == "turn_end":
-            yield {"kind": "turn_end", "status": ev.get("status"), "summary": ev.get("summary", ""),
+            yield {"kind": kind, "turn": ev.get("turn"), "status": ev.get("status"), "summary": ev.get("summary", ""),
                    "ts": ev.get("ts")}
         elif kind == "model_call":
             yield {"kind": "step", **{k: ev.get(k) for k in ("model", "input_tokens", "cached_tokens", "output_tokens")}}
@@ -251,10 +259,22 @@ def stored_images(d: Path) -> list[Path]:
     return sorted(folder.iterdir()) if folder.is_dir() else []
 
 
-def store_image(d: Path, data: bytes) -> Path:
+def store_image(d: Path, data: bytes, *, temporary: bool = False) -> Path:
     folder = d / "images"
     folder.mkdir(parents=True, exist_ok=True)
     ext = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}.get(image_mime(data), ".bin")
+    if temporary:
+        # Queue copies disappear on withdrawal. A cached URL must never identify the next upload.
+        path = folder / f"{uuid.uuid4().hex}{ext}"
+        stream = path.open("xb")
+        try:
+            with stream as target:
+                target.write(data)
+        except OSError:
+            with suppress(OSError):
+                path.unlink()
+            raise
+        return path
     number = max((int(p.stem) for p in folder.iterdir() if p.stem.isdecimal()), default=0) + 1
     while True:
         path = folder / f"{number:04d}{ext}"

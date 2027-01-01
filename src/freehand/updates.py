@@ -1,4 +1,4 @@
-"""Newer releases: a daily check in the background and one line in the terminal that names `freehand update`.
+"""Daily release checks, notices and background updates for managed installations.
 Only the interactive terminal session calls this; headless runs never do."""
 from __future__ import annotations
 
@@ -71,22 +71,42 @@ def newer() -> str | None:
     return latest if found and current and found > current else None
 
 
-def check_later() -> threading.Thread | None:
-    """Ask for the latest release in the background, at most once a day. The next start shows what it finds."""
-    if not enabled() or _checked_today(_state()):
+def check_later(*, stop: threading.Event | None = None) -> threading.Thread | None:
+    """Check once, or keep checking daily until the interactive session ends."""
+    if not enabled() or (stop is None and _checked_today(_state())):
         return None
 
-    def work() -> None:
+    def check() -> None:
         try:
             if not _claim_check():
                 return
             with urllib.request.urlopen(INDEX, timeout=10) as resp:
                 latest = json.load(resp)["info"]["version"]
-            if _version(latest):
+            found, current = _version(latest), _version(__version__)
+            if found:
                 with session._settings_lock():
                     session._atomic_write_json(auth.home() / "update.json", {**_state(), "latest": latest})
+                from freehand import managed
+                if current and found > current:
+                    if managed.enabled():
+                        managed.start(latest)
+                    elif managed.allowed():
+                        from freehand import pip_updates
+                        if pip_updates.installation():
+                            pip_updates.start(latest)
         except Exception:  # noqa: BLE001  (offline, or an index that answers something else: the next day asks again)
             pass
+
+    def work() -> None:
+        check()
+        # A full-day monotonic wait can miss time spent asleep. The shared timestamp and lock, not this
+        # wake-up interval, decide when one of the running terminals can contact PyPI again.
+        while stop is not None and not stop.wait(15 * 60):
+            if not enabled():
+                return
+            if not _checked_today(_state()):
+                check()
+
     thread = threading.Thread(target=work, name="freehand-update-check", daemon=True)
     thread.start()
     return thread
