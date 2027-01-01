@@ -333,6 +333,48 @@ def test_repeated_files_clicks_share_one_empty_session(client, chrome_page):
     assert not chrome_page.exceptions
 
 
+def test_files_after_switch_does_not_wait_for_previous_project(client, chrome_page, tmp_path):
+    from browser_ui import click
+
+    other = tmp_path / 'second'
+    other.mkdir()
+    (other / 'second.md').write_text('B')
+    session.set_trust(other, True)
+    page = chrome_page
+    page.navigate(server.address(client.httpd, client.hub))
+    page.wait_for('Boolean(view.overview) && !view.session && Boolean(view.cwd)')
+    page.eval('''(() => {
+      const send = window.fetch;
+      window.projects = [];
+      window.fetch = async (path, options) => {
+        if (path === '/api/sessions' && options?.method === 'POST') {
+          projects.push(JSON.parse(options.body).cwd);
+          if (projects.length === 1) {
+            await new Promise(r => window.releaseFirst = r);
+            const response = await send(path, options);
+            window.firstDone = true;
+            return response;
+          }
+        }
+        return send(path, options);
+      };
+    })()''')
+    click(page, '.panel-toggle')
+    page.wait_for('!!window.releaseFirst')
+    page.eval(f'openFolder({json.dumps(str(other))})')
+    page.wait_for(f'view.cwd === {json.dumps(str(other))} && !view.opening')
+    page.eval("setInput('second draft')")
+    click(page, '.panel-toggle')
+    page.wait_for("Boolean(view.session) && $('drawer').textContent.includes('second.md')")
+    sid = page.eval('view.session')
+    page.eval('releaseFirst()')
+    page.wait_for('!!window.firstDone')
+    assert page.eval('projects') == [str(client.hub.cwd), str(other)]
+    state = page.eval("[view.session, view.cwd, input.value, $('drawer').hidden]")
+    assert state == [sid, str(other), 'second draft', False]
+    assert client.hub.controller(sid).agent.meta['model_calls'] == 0
+
+
 def test_only_the_latest_pending_files_click_draws_the_drawer(client, chrome_page):
     (client.hub.cwd / "README.md").write_text("# Already here\n")
     chrome_page.navigate(server.address(client.httpd, client.hub))
@@ -527,45 +569,3 @@ def test_drive_paths_are_navigable_and_match_git_in_changed_files(client, chrome
     page.eval("document.querySelectorAll('.files-bar .crumb')[1].click()")
     wait_until(lambda: visited[-1] == root + r'\src', what='native parent path')
     assert not page.exceptions and not client.hub.controller(sid).agent.meta['model_calls']
-
-
-def test_files_after_switch_does_not_wait_for_previous_project(client, chrome_page, tmp_path):
-    from browser_ui import click
-
-    other = tmp_path / 'second'
-    other.mkdir()
-    (other / 'second.md').write_text('B')
-    session.set_trust(other, True)
-    page = chrome_page
-    page.navigate(server.address(client.httpd, client.hub))
-    page.wait_for('Boolean(view.overview) && !view.session && Boolean(view.cwd)')
-    page.eval('''(() => {
-      const send = window.fetch;
-      window.projects = [];
-      window.fetch = async (path, options) => {
-        if (path === '/api/sessions' && options?.method === 'POST') {
-          projects.push(JSON.parse(options.body).cwd);
-          if (projects.length === 1) {
-            await new Promise(r => window.releaseFirst = r);
-            const response = await send(path, options);
-            window.firstDone = true;
-            return response;
-          }
-        }
-        return send(path, options);
-      };
-    })()''')
-    click(page, '.panel-toggle')
-    page.wait_for('!!window.releaseFirst')
-    page.eval(f'openFolder({json.dumps(str(other))})')
-    page.wait_for(f'view.cwd === {json.dumps(str(other))} && !view.opening')
-    page.eval("setInput('second draft')")
-    click(page, '.panel-toggle')
-    page.wait_for("Boolean(view.session) && $('drawer').textContent.includes('second.md')")
-    sid = page.eval('view.session')
-    page.eval('releaseFirst()')
-    page.wait_for('!!window.firstDone')
-    assert page.eval('projects') == [str(client.hub.cwd), str(other)]
-    state = page.eval("[view.session, view.cwd, input.value, $('drawer').hidden]")
-    assert state == [sid, str(other), 'second draft', False]
-    assert client.hub.controller(sid).agent.meta['model_calls'] == 0
